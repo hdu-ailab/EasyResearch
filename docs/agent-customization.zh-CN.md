@@ -88,6 +88,19 @@ Linux/macOS 为 `bash`。工具元数据和 prompt 中也只出现该有效名�
 不要在 Agent Markdown 中配置模型。模型和思考强度应写入全局
 `easyresearch.agentDefaults`；参见[模型配置](./model-configuration.zh-CN.md)。
 
+### 让自定义研究助手的交付文件出现在「本次成果」
+
+如果你替换了 `research-assistant.md`，可以让助手在交付时使用下面的回复格式，每项只放一个文件链接：
+
+```md
+## 本次成果
+- [实验结果表](experiments/results/baseline.csv)
+- [论文草稿](manuscript/paper.pdf)
+```
+
+路径相对于当前工作区。工作页按当前会话分支收集这些链接，打开前会再次核验文件。
+如果某一阶段已按计划验收，可以在 `## 已验收阶段` 下写 `- 基线复现：[计划](plan.md) · [证据](experiments/results/baseline.csv)`。
+
 ## 创建 Skill
 
 全局 Skill 可创建在 `~/.easyresearch/agent/skills/evidence-audit/SKILL.md`；

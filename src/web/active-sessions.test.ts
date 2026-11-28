@@ -106,9 +106,10 @@ class FakeAdapter implements SessionAdapter {
     this.stats.started++;
     await this.startImpl();
   }
-  async stop() {
+  async stop(beforeDispose?: (read: () => ReturnType<SessionAdapter["getDeliveryText"]>) => void) {
     this.stats.stopped++;
     await this.stopImpl();
+    beforeDispose?.(() => this.getDeliveryText());
   }
   async prompt(message: string, options?: SteerPromptOptions) {
     this.stats.prompts.push(`${message}${options?.streamingBehavior === "steer" ? " (steer)" : ""}`);
@@ -128,6 +129,7 @@ class FakeAdapter implements SessionAdapter {
     if (this.getStateImpl) return this.getStateImpl();
     return { ...fakeState, ...this.stateOverrides, sessionId: `sess-${++FakeAdapter.nextId}`, sessionFile: this.options.sessionPath ?? sessionPath };
   }
+  getDeliveryText(): {replies:string[];partial:boolean} { return {replies:[],partial:false}; }
   async getTranscriptSnapshot() {
     return { timeline: this.timelineResult, inlineUsage: [] };
   }
@@ -275,6 +277,25 @@ describe("ActiveSessionRegistry", () => {
     expect(factory.created[0]?.stats.started).toBe(1);
     expect(created.status).toBe("ready");
     expect(created.id).toBe(fakeState.sessionId);
+  });
+
+  it("keeps only the final selected branch's delivery text for remaining views after Stop", async () => {
+    const root = await registry.create({cwd});
+    const unsubscribe = registry.subscribe(root.id, () => {});
+    const peer = vi.fn();
+    const closePeer = registry.subscribe(root.id, peer);
+    const adapter = factory.created[0]!;
+    const text = vi.spyOn(adapter,"getDeliveryText").mockReturnValue({replies:["branch B"],partial:false});
+    adapter.treeResult.leafId = "A";
+    const nav = await registry.navigateTree(root.id, "A");
+    expect(peer).toHaveBeenCalledWith({type:"session_branch_changed",sessionId:root.id,leafId:"A",branchRevision:nav.branchRevision});
+    adapter.stopImpl = async () => { text.mockReturnValue({replies:["branch A"],partial:false}); };
+    await registry.stop(root.id);
+    unsubscribe();
+    expect(registry.has(root.id)).toBe(false);
+    expect(registry.deliverySource(root.id)).toEqual({cwd,replies:["branch A"],partial:false});
+    closePeer();
+    expect(() => registry.deliverySource(root.id)).toThrow();
   });
 
   it("scopes task snapshots, promotion and cancellation to their owning root", async () => {

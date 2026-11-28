@@ -8,6 +8,7 @@ import type {
   CompactionStateDto,
   ContextUsageDto,
   SessionActivityChangedEventDto,
+  SessionBranchChangedEvent,
   SessionDeletedEventDto,
   TranscriptTimelineEntryDto,
   AutomaticRetryDto,
@@ -35,6 +36,7 @@ import { LlmRetryError } from "../runtime/llm-recovery";
 import { ContextManagementError } from "./context-management";
 import type { ContextEditRequestDto, ContextItemTextDto, ContextPreviewDto, ContextSnapshotDto } from "./context-contracts";
 import type { BackgroundTask } from "../background/contracts";
+import type { DeliveryText } from "./session-delivery-text";
 
 const logger = createLogger("web-registry");
 
@@ -148,6 +150,8 @@ export class ActiveSessionRegistry {
   private readonly suspendedClients = new Set<SessionAdapter>();
   private readonly lifecycleOperations = new Set<LifecycleOperation>();
   private readonly subscriptions = new Map<string, Set<(event: unknown) => void>>();
+  private readonly idleDeliveries = new WeakMap<Set<(event: unknown) => void>, DeliveryText & {cwd:string}>();
+  private branchRevision = 0;
   private readonly fileWatchLeases = new Map<string, { id: string; watcher: FileWatcher }>();
   private readonly idleTimeoutMs: number;
   private readonly resolveLaunchThinking?: (cwd: string) => Promise<string | undefined>;
@@ -326,7 +330,7 @@ export class ActiveSessionRegistry {
 
   cancelBackground(id: string, taskId: string): Promise<void> {
     return this.withMutation(id, async (record) => {
-      if (!record.client.cancelBackground || !record.client.getBackgroundTasks?.().some((task) => task.id === taskId)) {
+      if (!record.client.cancelBackground || !record.client.getBackgroundTasks?.().some((task) => task.id === taskId && task.status === "running")) {
         throw new UnknownSessionError("Unknown background task");
       }
       await record.client.cancelBackground(taskId);
@@ -395,6 +399,20 @@ export class ActiveSessionRegistry {
     return this.withRecord(id, (record) => Promise.resolve(record.cwd));
   }
 
+  deliverySource(id: string, signal?: AbortSignal): DeliveryText & {cwd:string} {
+    signal?.throwIfAborted();
+    const record = this.records.get(id);
+    if (record) {
+      if (record.closing || this.workspaceBlocked(record.cwd)) throw new SessionLifecycleConflictError();
+      return { cwd: record.cwd, ...record.client.getDeliveryText(signal) };
+    }
+    const leases = this.subscriptions.get(id);
+    const saved = leases && this.idleDeliveries.get(leases);
+    if (!saved || !leases?.size) throw new UnknownSessionError("Unknown user session");
+    if (this.workspaceBlocked(saved.cwd) || this.conflictingOperation(id)) throw new SessionLifecycleConflictError();
+    return saved;
+  }
+
   /**
    * The Research Assistant's current model as a `provider/id` string, the level-4
    * fallback for stage agents in this session. Undefined when the session has
@@ -447,7 +465,13 @@ export class ActiveSessionRegistry {
     entryId: string,
     options?: TreeNavigationOptions,
   ): Promise<TreeNavigationResult> {
-    return this.withMutation(id, (record) => record.client.navigateTree(entryId, options));
+    return this.withMutation(id, async (record) => {
+      const result = await record.client.navigateTree(entryId, options);
+      if (result.cancelled) return result;
+      const branchRevision = ++this.branchRevision;
+      this.publishEvent(record, {type:"session_branch_changed", sessionId:id, leafId:result.leafId, branchRevision} satisfies SessionBranchChangedEvent);
+      return {...result, branchRevision};
+    });
   }
 
   async compact(id: string, customInstructions?: string): Promise<{ state: ManualCompactionAcceptedState }> {
@@ -511,7 +535,12 @@ export class ActiveSessionRegistry {
             await record.client.suspend();
             this.suspendedClients.add(record.client);
           }
-          else await record.client.stop();
+          else await record.client.stop((read) => {
+            if (!record.listeners.size || this.shuttingDown || this.workspaceBlocked(record.cwd) || this.conflictingOperation(id)) return;
+            // Presentation cannot own teardown. Capture only bounded candidate text, after all native writers settle.
+            try { this.idleDeliveries.set(record.listeners, {cwd:record.cwd, ...read()}); }
+            catch { this.idleDeliveries.delete(record.listeners); }
+          });
           record.clientStopped = true;
         }
         // Native Stop cancels its writers; registry-owned calls must also settle.
@@ -664,6 +693,7 @@ export class ActiveSessionRegistry {
     const listeners = record.listeners;
     return () => {
       listeners.delete(listener);
+      if (!listeners.size) this.idleDeliveries.delete(listeners);
       if (listeners.size === 0 && this.subscriptions.get(id) === listeners) this.subscriptions.delete(id);
     };
   }
@@ -868,6 +898,7 @@ export class ActiveSessionRegistry {
       eventLogCancel = attachEventLogger(dto.id, record.cwd, client.onEvent.bind(client), this.logger ?? logger);
 
       this.throwIfLaunchCancelled(pending);
+      this.idleDeliveries.delete(record.listeners);
       this.records.set(dto.id, record);
       eventsLive = true;
       this.releasePendingReservation(pending);
@@ -955,6 +986,8 @@ export class ActiveSessionRegistry {
   }
 
   private publishTo(listeners: Set<(event: unknown) => void> | undefined, event: unknown): void {
+    if (listeners && event && typeof event === "object" && "type" in event &&
+      (event.type === "session_deleted" || event.type === "session_relocated")) this.idleDeliveries.delete(listeners);
     for (const listener of [...listeners ?? []]) {
       try {
         listener(event);

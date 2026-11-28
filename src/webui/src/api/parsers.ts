@@ -1421,6 +1421,7 @@ export function parseTreeNavigationResult(value: unknown): TreeNavigationResultD
   }
   return {
     cancelled: requiredBoolean(body, "cancelled"),
+    ...(body.branchRevision !== undefined ? { branchRevision: requiredSafeGeneration(body, "branchRevision", 1) } : {}),
     ...(editorText !== undefined ? { editorText } : {}),
     leafId,
   };

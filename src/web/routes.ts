@@ -39,6 +39,7 @@ import { createGlobalAgent, listGlobalAgents, readGlobalAgent, writeGlobalAgent,
 import type { DirectoryService } from "./directories";
 import { DirectoryServiceError, fileServiceError } from "./directories";
 import { resolveFileReferences, validateFileReferences } from "./file-references";
+import { sessionDeliverables } from "./session-deliverables";
 import { rawFileHeaders, parseByteRange, RawFileRangeError, type RawFileDescriptor } from "./raw-file";
 import { FileOperationError, FileOperationService } from "./file-operations";
 import { HTML_PREVIEW_PATH, HtmlPreviewService } from "./html-preview";
@@ -554,6 +555,14 @@ export function createRouteHandler(services: RouteServices): RouteHandler {
       const eventsMatch = path.match(/^\/api\/sessions\/([^/]+)\/events$/);
       if (req.method === "GET" && eventsMatch) {
         return sessionEvents(services, eventsMatch[1]!);
+      }
+
+      const deliveryMatch = path.match(/^\/api\/sessions\/([^/]+)\/deliverables$/);
+      if (req.method === "GET" && deliveryMatch) {
+        fileQuery(url, []);
+        const id = decodeURIComponent(deliveryMatch[1]!);
+        const source = services.registry.deliverySource(id, req.signal);
+        return jsonResponse(await sessionDeliverables(source, req.signal));
       }
 
       const fileReferencesMatch = path.match(/^\/api\/sessions\/([^/]+)\/file-references\/resolve$/);
@@ -1351,6 +1360,7 @@ function isPreBarrierSupplement(event: unknown): boolean {
     value.type === "agent_settled" ||
     value.type === "session_activity_changed" ||
     value.type === "session_deactivated" ||
+    value.type === "session_branch_changed" ||
     value.type === "api_usage_changed" ||
     value.type === "runtime_configuration_applied" ||
     value.type === "error" ||

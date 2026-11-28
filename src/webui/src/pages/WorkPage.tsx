@@ -28,12 +28,14 @@ import { ChatTranscript, type ChatTranscriptHandle } from "../components/ChatTra
 import { ContextCapacity } from "../components/ContextCapacity";
 import { ContextManagerDialog } from "../components/ContextManagerDialog";
 import { FileBrowser, type FileBrowserHandle } from "../components/FileBrowser";
+import { ForegroundTaskSummary } from "../components/ForegroundTaskSummary";
 import { LlmRecoveryBanner } from "../components/LlmRecoveryBanner";
 import { resolveTranscriptFilePath } from "../components/markdown/file-references";
 import { TranscriptFileReferences } from "../components/markdown/TranscriptFileReferences";
 import { RenameSessionDialog } from "../components/RenameSessionDialog";
 import { RetryBanner } from "../components/RetryBanner";
 import { SessionHistoryDialog } from "../components/SessionHistoryDialog";
+import { SessionOutputs } from "../components/SessionOutputs";
 import { Topbar as WorkTopbar, TopbarIconButton as WorkTopbarIconButton } from "../components/Topbar";
 import { TranscriptEntryDialog } from "../components/TranscriptEntryDialog";
 import { WorkMobileTabs, type WorkView } from "../components/WorkMobileTabs";
@@ -72,6 +74,7 @@ import {
 } from "../subagent-tabs";
 import { prependTranscriptPage } from "../transcript-history";
 import { useViewActivityRef, ViewActivityProvider } from "../view-activity";
+import "../components/research-work.css";
 
 export interface WorkPageProps {
   id: string;
@@ -287,6 +290,7 @@ function SessionWorkPage({
   const [statisticsOpen, setStatisticsOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [contextSignal, setContextSignal] = useState(0);
+  const [settledRevision, setSettledRevision] = useState(0);
   const [entryDetail, setEntryDetail] = useState<{
     sessionId: string;
     childId?: string;
@@ -347,6 +351,14 @@ function SessionWorkPage({
 
   const handleWorkEvent = useCallback(
     (event: unknown) => {
+      if (
+        event &&
+        typeof event === "object" &&
+        "type" in event &&
+        (event.type === "agent_settled" || event.type === "session_branch_changed")
+      ) {
+        setSettledRevision((revision) => revision + 1);
+      }
       if (
         event &&
         typeof event === "object" &&
@@ -950,6 +962,21 @@ function SessionWorkPage({
   const rootAgentStatus: AgentStatus =
     sessionView.error !== null ? "error" : sessionView.isStreaming ? "working" : "idle";
   const rootTools = sessionView.tools;
+  const branchMessages = structuredMessages.current.messages;
+  const lastUserOrder = useMemo(
+    () => branchMessages.findLast((message) => message.role === "user")?.order ?? -1,
+    [branchMessages],
+  );
+  const rootResearchView =
+    activeTab === RESEARCH_ASSISTANT_AGENT && !sessionView.subagentName && !connection.deleted && hydrationRevision > 0;
+  const emptyResearchView =
+    rootResearchView &&
+    status === "ready" &&
+    !pendingOutput &&
+    !sessionView.isStreaming &&
+    !sessionView.historyCursor &&
+    sessionView.nextOrder === 0 &&
+    !backgroundTasks.length;
   const statusByAgent = useMemo(() => {
     const statusPriority: Record<AgentStatus, number> = { idle: 0, error: 1, working: 2 };
     const supervisedTools = [rootTools, ...Object.values(childViews).map((view) => view.tools)]
@@ -1743,6 +1770,15 @@ function SessionWorkPage({
                   ) : undefined
                 }
               />
+              {rootResearchView && !emptyResearchView ? (
+                <SessionOutputs
+                  key={`${sessionId}:${cwd}`}
+                  sessionId={sessionId}
+                  cwd={cwd}
+                  revision={`${hydrationRevision}:${fileEventSequence.current}:${settledRevision}`}
+                  onOpen={openTranscriptFile}
+                />
+              ) : null}
             </div>
             {transcriptView?.retry ? <RetryBanner retry={transcriptView.retry} agentLabel={retryAgentLabel} /> : null}
             <LlmRecoveryBanner
@@ -1806,6 +1842,14 @@ function SessionWorkPage({
               </TranscriptFileReferences>
             </div>
             <footer className="sticky bottom-0 z-10 w-full shrink-0 bg-v2-background-bg-base px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] min-[820px]:pb-5">
+              {rootResearchView && !sessionView.retry && !sessionView.llmRecovery ? (
+                <ForegroundTaskSummary
+                  tools={rootTools}
+                  since={lastUserOrder}
+                  streaming={sessionView.isStreaming}
+                  hasRunningBackground={backgroundTasks.some((task) => task.status === "running")}
+                />
+              ) : null}
               {!connection.deleted && !sessionView.subagentName ? (
                 <BackgroundTaskControls
                   key={sessionId}
@@ -1826,6 +1870,7 @@ function SessionWorkPage({
                 <p className="mb-2 text-[12px] text-v2-text-text-faint">{t("work.subagentLineNote")}</p>
               ) : null}
               <ChatComposer
+                showResearchStarters={emptyResearchView}
                 onDiscoverSkills={() => onOpenSettings(true)}
                 ref={composerRef}
                 chatFontSize={preferences.chatFontSize}

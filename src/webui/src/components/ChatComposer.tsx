@@ -31,6 +31,7 @@ import { useDraftInput } from "./composer/useDraftInput";
 import { ActionGlyph } from "./studio/ActionGlyph";
 
 export interface ChatComposerProps {
+  showResearchStarters?: boolean;
   onDiscoverSkills?: () => void;
   cwd?: string;
   /** The Work owner's font preference invalidates fallback sizing after CSS application. */
@@ -61,6 +62,7 @@ export interface ChatComposerHandle {
 export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(function ChatComposer(
   {
     cwd,
+    showResearchStarters = false,
     chatFontSize,
     disabled,
     streaming,
@@ -393,6 +395,27 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
           onActive={setActiveIndex}
           onSelect={selectSuggestion}
         />
+      ) : null}
+      {showResearchStarters && interactive && !disabled && !text && !draft.references.length ? (
+        <fieldset aria-label={t("research.starters")} className="flex flex-wrap gap-1.5 px-2 pb-1">
+          {(["review", "reproduce", "experiment", "project"] as const).map((key) => (
+            <button
+              key={key}
+              type="button"
+              className="er-research-chip"
+              onClick={() => {
+                if (!activity.current.interactive || textareaRef.current?.value || composing.current) return;
+                const next = t(`research.${key}Draft`);
+                setDraft({ text: next, references: [] });
+                setSelectionStart(next.length);
+                insertedCaret.current = next.length;
+                setDismissed(true);
+              }}
+            >
+              {t(`research.${key}`)}
+            </button>
+          ))}
+        </fieldset>
       ) : null}
       <div className="flex min-w-0 w-full flex-col">
         {draft.references.length ? (

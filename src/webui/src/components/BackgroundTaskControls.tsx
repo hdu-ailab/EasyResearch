@@ -54,6 +54,9 @@ export function BackgroundTaskControls({
   const revision = useRef(0);
   const id = useId();
   const running = tasks.filter((task) => task.status === "running");
+  const failure = tasks.findLast((task) => task.status === "error");
+  const listed = failure ? [...running, failure] : running;
+  const lead = running.find((task) => task.kind === "subagent") ?? running[0] ?? failure;
   const currentTask = selected ? tasks.find((task) => task.id === selected.id) : undefined;
   const showing = open && activity.current.visible && activity.current.interactive && documentVisible;
   const blocking = running.some((task) => task.kind === "shell" && task.sessionID === rootId && task.blocking);
@@ -71,7 +74,8 @@ export function BackgroundTaskControls({
   const selectedRunning = currentTask?.status === "running" && (!metadata || metadata.status === "running");
   const tail = output.text.trimEnd().split("\n").slice(-14).join("\n");
   const startedAt = metadata?.startedAt ?? selected?.startedAt;
-  const title = t("background.title");
+  const title = t(!running.length && failure ? "research.recentFailure" : "background.title");
+  const triggerLabel = running.length ? `${title} · ${running.length}` : failure ? title : t("background.outputTitle");
   const cancelLabel = (task: BackgroundTask) =>
     t(task.kind === "shell" ? "background.cancelShell" : "background.cancelAgent").replace(
       "{name}",
@@ -181,25 +185,27 @@ export function BackgroundTaskControls({
   }, [showing, tail]);
 
   useEffect(() => {
-    if (open && !selected && running.length === 0 && !error)
+    if (open && !selected && running.length === 0 && !failure && !error)
       close(
         showing &&
           (document.activeElement === document.body || panel.current?.contains(document.activeElement) === true),
       );
-  }, [open, selected, running.length, error, close, showing]);
+  }, [open, selected, running.length, failure, error, close, showing]);
 
-  if (!running.length && !selected && !error) return null;
+  if (!listed.length && !selected && !error) return null;
   const endLabel = metadata?.timeout
     ? t("background.timedOut")
     : status === "cancelled"
       ? t("background.cancelled")
-      : metadata?.exitCode !== null && metadata?.exitCode !== undefined
-        ? t("background.exitCode").replace("{code}", String(metadata.exitCode))
-        : status === "error"
-          ? t("background.errored")
-          : status === "completed"
-            ? t("background.completed")
-            : t("background.finishing");
+      : metadata?.signal
+        ? `${t("background.errored")} · ${metadata.signal}`
+        : metadata?.exitCode !== null && metadata?.exitCode !== undefined
+          ? t("background.exitCode").replace("{code}", String(metadata.exitCode))
+          : status === "error"
+            ? t("background.errored")
+            : status === "completed"
+              ? t("background.completed")
+              : t("background.finishing");
 
   return (
     <div className="er-background-capsule" data-background-tasks>
@@ -207,6 +213,8 @@ export function BackgroundTaskControls({
         ref={trigger}
         type="button"
         aria-haspopup="dialog"
+        aria-label={triggerLabel}
+        aria-describedby={lead ? `${id}-summary` : undefined}
         aria-expanded={showing}
         aria-controls={showing ? id : undefined}
         disabled={disabled}
@@ -220,7 +228,17 @@ export function BackgroundTaskControls({
         }}
       >
         <Terminal size={14} aria-hidden />
-        <span>{selected && !running.length ? t("background.outputTitle") : `${title} · ${running.length}`}</span>
+        <span className="shrink-0">{triggerLabel}</span>
+        {lead ? (
+          <span id={`${id}-summary`} className="truncate" title={lead.description}>
+            {(lead.description || lead.command || lead.id).slice(0, 240)}
+          </span>
+        ) : null}
+        {running.length > 0 && failure ? (
+          <span className="er-background-error" title={t("research.recentFailure")}>
+            !
+          </span>
+        ) : null}
         <ChevronUp size={12} aria-hidden />
       </button>
       {blocking ? (
@@ -274,7 +292,7 @@ export function BackgroundTaskControls({
                   className="er-background-action"
                   aria-label={t("background.back")}
                   onClick={() => {
-                    if (!running.length) close(true);
+                    if (!listed.length) close(true);
                     else {
                       focusIntent.current = selected.id;
                       setSelected(null);
@@ -350,7 +368,7 @@ export function BackgroundTaskControls({
               </>
             ) : (
               <ul aria-label={title} className="er-background-list">
-                {running.map((task) => (
+                {listed.map((task) => (
                   <li key={task.id}>
                     {task.kind === "shell" ? <Terminal size={14} aria-hidden /> : <Bot size={14} aria-hidden />}
                     <button
@@ -378,23 +396,26 @@ export function BackgroundTaskControls({
                         }
                       }}
                     >
+                      {task.status === "error" ? `${t("background.errored")}: ` : ""}
                       {task.kind === "subagent"
                         ? `${task.agent ? agentDisplayName(t, task.agent) : t("background.subagent")}: `
                         : ""}
                       {task.description || task.command || task.id}
                     </button>
-                    {task.startedAt !== undefined ? (
+                    {task.status === "running" && task.startedAt !== undefined ? (
                       <span className="er-background-elapsed">{elapsed(task.startedAt)}</span>
                     ) : null}
-                    <button
-                      type="button"
-                      className="er-background-action"
-                      aria-label={cancelLabel(task)}
-                      disabled={disabled || pending.includes(task.id)}
-                      onClick={() => void onCancel(task.id)}
-                    >
-                      {t("background.cancel")}
-                    </button>
+                    {task.status === "running" ? (
+                      <button
+                        type="button"
+                        className="er-background-action"
+                        aria-label={cancelLabel(task)}
+                        disabled={disabled || pending.includes(task.id)}
+                        onClick={() => void onCancel(task.id)}
+                      >
+                        {t("background.cancel")}
+                      </button>
+                    ) : null}
                   </li>
                 ))}
               </ul>

@@ -32,6 +32,7 @@ class DirectAdapter implements SessionAdapter {
       messageCount: 0,
     };
   }
+  getDeliveryText() { return {replies:[],partial:false}; }
   async getTranscriptSnapshot() {
     return { timeline: [], inlineUsage: [] };
   }

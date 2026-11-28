@@ -440,6 +440,14 @@ export interface TreeNavigationResultDto {
   cancelled: boolean;
   editorText?: string;
   leafId: string | null;
+  branchRevision?: number;
+}
+
+export interface SessionBranchChangedEvent {
+  type: "session_branch_changed";
+  sessionId: string;
+  leafId: string | null;
+  branchRevision: number;
 }
 
 export interface SubagentSessionSummaryDto {
@@ -680,3 +688,13 @@ export type AuthFlowEventDto =
       warning?: string;
     }
   | { type: "error"; message: string; reason?: "aborted" | "timeout" | "reject" };
+export interface ResearchFileDto {
+  title: string;
+  path: string;
+}
+
+export interface SessionDeliverablesDto {
+  files: ResearchFileDto[];
+  stage?: { title: string; plan: ResearchFileDto; evidence: ResearchFileDto };
+  partial: boolean;
+}

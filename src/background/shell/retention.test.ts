@@ -5,6 +5,17 @@ import { tmpdir } from "node:os";
 import { createManagedShellManager, type ShellNotification } from "./index";
 
 describe("consumed shell retention", () => {
+  it("distinguishes a command that exited unsuccessfully from one still running in task metadata", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "shell-outcome-"));
+    const manager = createManagedShellManager({agentDir:cwd,cwd,rootSessionID:"root",worker:false});
+    manager.attachOwner({sessionID:"root",cwd,notify:async () => {}});
+    try {
+      const result = await manager.executeRemote("root", { command:"evaluate baseline" }, async () => ({exitCode:7}));
+      expect(result.exitCode).toBe(7);
+      expect(manager.tasks()).toContainEqual(expect.objectContaining({description:"evaluate baseline",status:"error"}));
+      expect(manager.hasWork()).toBe(false);
+    } finally { await manager.dispose(); await rm(cwd,{recursive:true,force:true}); }
+  });
   it("bounds consumed history without evicting running work, pending admission, or durable outputs", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "shell-retention-"));
     const options = { agentDir: cwd, cwd, rootSessionID: "root", worker: false as const };

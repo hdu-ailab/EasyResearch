@@ -133,7 +133,9 @@ class ShellManager implements ManagedShellService {
   tasks(): BackgroundTask[] {
     return [...this.jobs.values()].map(({ record: r, callReleased }) => ({
       id: r.id, kind: "shell", sessionID: r.sessionID, description: r.command,
-      status: r.result?.status === "running" ? "running" : r.result?.status ?? "running",
+      // A process can complete normally from the manager's perspective but its command failed.
+      status: r.result?.status === "completed" && (r.result.timeout || r.result.signal || (r.result.exitCode !== null && r.result.exitCode !== 0))
+        ? "error" : r.result?.status ?? "running",
       blocking: !r.background && !r.result && !callReleased, shellID: r.id, command: r.command,
       ...(r.pid ? { pid: r.pid } : {}), outputPath: r.file, startedAt: r.started,
     }));

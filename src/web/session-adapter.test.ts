@@ -123,6 +123,7 @@ class FakeAgentSession implements InProcessAgentSession {
   sessionManager = {
     getTree: () => [] as SessionTreeNode[],
     getLeafId: () => "leaf-1",
+    getEntry: (id: string) => this.entries.find((entry) => (entry as {id?:string})?.id === id),
     getEntries: () => this.entries,
     getBranch: () => this.entries,
   };
@@ -359,6 +360,16 @@ function created(session: InProcessAgentSession, binding = new FakeRuntimeBindin
 }
 
 describe("PiSessionFactory", () => {
+  it("can capture the selected delivery leaf during terminal cleanup after normal session admission has closed", async () => {
+    const session = new FakeAgentSession();
+    const note = "## Deliverables\n- [Paper](paper.pdf)";
+    session.entries = [{id:"leaf-1",parentId:null,type:"message",message:{role:"assistant",stopReason:"stop",content:note}}];
+    const adapter = new PiSessionFactory(async () => managed(session)).create({cwd:"/project"});
+    await adapter.start();
+    let captured: string[] | undefined;
+    await adapter.stop((read) => { captured = read().replies; });
+    expect(captured).toEqual([note]);
+  });
   it("keeps restart and shell harness notices out of live transcript events", async () => {
     const session = new FakeAgentSession();
     const adapter = new PiSessionFactory(async () => managed(session)).create({ cwd: "/project" });

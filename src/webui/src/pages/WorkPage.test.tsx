@@ -57,6 +57,7 @@ vi.mock("../api", async (importOriginal) => {
     getChildSnapshot: vi.fn(),
     getTranscriptPage: vi.fn(),
     getTranscriptEntry: vi.fn(),
+    getSessionDeliverables: vi.fn(),
     connectSessionEvents: vi.fn(),
     sendPrompt: vi.fn(),
     openSession: vi.fn(),
@@ -485,6 +486,102 @@ describe("WorkPage", () => {
     });
     vi.mocked(api.listEntries).mockResolvedValue([{ kind: "file", name: "notes.md", path: "/p/notes.md" }]);
     stubEvents();
+  });
+
+  it("opens a declared session output in the existing file preview only on demand", async () => {
+    vi.mocked(api.getSessionDeliverables).mockResolvedValue({
+      files: [{ title: "Measured baseline", path: "/p/baseline.txt" }],
+      partial: false,
+    });
+    vi.mocked(api.readFileContent).mockResolvedValue({
+      path: "/p/baseline.txt",
+      content: "Verified bytes",
+      byteCount: 14,
+      binary: false,
+      truncated: false,
+    });
+    const user = userEvent.setup();
+    render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+    await screen.findByText("starting research");
+    expect(api.getSessionDeliverables).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Literature review" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Session outputs" }));
+    await user.click(await screen.findByRole("button", { name: /Measured baseline/ }));
+    expect(api.getSessionDeliverables).toHaveBeenCalledWith("s1", expect.any(AbortSignal));
+    await waitFor(() => expect(api.readFileContent).toHaveBeenCalledWith("/p/baseline.txt"));
+    expect(api.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("discards a late output response after the branch is replaced, even in the same workspace", async () => {
+    const stale = deferred<Awaited<ReturnType<typeof api.getSessionDeliverables>>>();
+    vi.mocked(api.getSessionDeliverables)
+      .mockReset()
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValue({ files: [{ title: "Active branch", path: "/p/active.txt" }], partial: false });
+    render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+    await screen.findByText("starting research");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Session outputs" }));
+    const signal = vi.mocked(api.getSessionDeliverables).mock.calls[0]![1]!;
+    emitInAct({ type: "session_branch_changed", sessionId: "s1", leafId: "peer-leaf", branchRevision: 1 });
+    await screen.findByRole("button", { name: /Active branch/ });
+    expect(signal.aborted).toBe(true);
+    await act(async () =>
+      stale.resolve({ files: [{ title: "Abandoned output", path: "/p/abandoned.txt" }], partial: false }),
+    );
+    expect(screen.queryByRole("button", { name: /Abandoned output/ })).toBeNull();
+  });
+
+  it("does not open a formerly listed output that disappeared before activation", async () => {
+    vi.mocked(api.getSessionDeliverables)
+      .mockReset()
+      .mockResolvedValueOnce({ files: [{ title: "Old output", path: "/p/moved.txt" }], partial: false })
+      .mockResolvedValue({ files: [], partial: false });
+    render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+    await screen.findByText("starting research");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Session outputs" }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: /Old output/ }));
+    await screen.findByText(/No .*files/i);
+    expect(api.readFileContent).not.toHaveBeenCalled();
+  });
+
+  it("summarizes an observed foreground tool failure with its details, without requiring a background job", async () => {
+    render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+    await screen.findByText("starting research");
+    emitInAct({ type: "tool_execution_start", toolCallId: "x", toolName: "read", args: { path: "baseline.csv" } });
+    emitInAct({ type: "tool_execution_start", toolCallId: "peer", toolName: "read", args: { path: "other.txt" } });
+    emitInAct({
+      type: "tool_execution_end",
+      toolCallId: "peer",
+      toolName: "read",
+      isError: false,
+      result: { content: [{ type: "text", text: "Peer succeeded" }] },
+    });
+    emitInAct({
+      type: "tool_execution_end",
+      toolCallId: "x",
+      toolName: "read",
+      isError: true,
+      result: { content: [{ type: "text", text: "Missing baseline.csv" }] },
+    });
+    const summary = await screen.findByRole("group", { name: "Current task" });
+    await userEvent.setup().click(within(summary).getByText(/Failed step/));
+    expect(await within(summary).findByText(/Missing baseline.csv/)).toBeVisible();
+    emitInAct({
+      type: "background_tasks_changed",
+      tasks: [
+        {
+          id: "bg",
+          kind: "shell",
+          sessionID: "s1",
+          description: "Independent training",
+          status: "running",
+          blocking: false,
+        },
+      ],
+    });
+    emitInAct({ type: "tool_execution_start", toolCallId: "save", toolName: "write", args: { path: "summary.md" } });
+    expect(within(summary).getByText(/Updating a file/)).toBeVisible();
+    expect(within(summary).getByText(/Missing baseline.csv/)).toBeVisible();
   });
 
   it("shows flushed output through the existing stream while a shell runs and releases its watch on Escape", async () => {

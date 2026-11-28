@@ -221,6 +221,7 @@ class FakeAdapter implements SessionAdapter {
       messageCount: 0,
     };
   }
+  getDeliveryText() { return {replies:[],partial:false}; }
   async getTranscriptSnapshot() {
     const timeline = this.timelinePromise
       ? await this.timelinePromise
@@ -2170,6 +2171,7 @@ describe("web routes", () => {
       cancelled: false,
       editorText: "restored prompt",
       leafId: "leaf-after",
+      branchRevision: expect.any(Number),
     });
   });
 

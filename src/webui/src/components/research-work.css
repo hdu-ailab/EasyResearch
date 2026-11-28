@@ -1,0 +1,88 @@
+.er-research-chip,
+.er-output-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-block-size: 28px;
+  padding-inline: 0.65rem;
+  border: 1px solid var(--color-v2-grey-200);
+  border-radius: 0.5rem;
+  background: var(--color-v2-background-bg-base);
+  color: var(--color-v2-text-text-muted);
+  font-size: 0.78rem;
+}
+.er-session-outputs {
+  margin: 0 0.75rem 0.25rem;
+}
+.er-output-list {
+  margin-block-start: 0.25rem;
+  padding: 0.5rem 0.75rem;
+  max-block-size: min(28dvh, 16rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--color-v2-grey-200);
+  border-radius: 0.5rem;
+  background: var(--color-v2-background-bg-deep);
+  font-size: 0.8rem;
+}
+.er-output-refresh {
+  float: inline-end;
+  margin-inline-start: 0.5rem;
+}
+.er-research-file {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  max-inline-size: 100%;
+  padding: 0.25rem 0.5rem;
+  min-block-size: 28px;
+  text-align: start;
+  overflow-wrap: anywhere;
+  color: var(--color-v2-blue-600);
+  border-radius: 0.3rem;
+}
+.er-research-file small {
+  color: var(--color-v2-text-text-muted);
+}
+.er-research-chip:hover,
+.er-output-refresh:hover,
+.er-research-file:hover,
+.er-foreground-task summary:hover {
+  background: var(--color-v2-grey-100);
+}
+.er-research-chip:focus-visible,
+.er-output-refresh:focus-visible,
+.er-research-file:focus-visible,
+.er-foreground-task summary:focus-visible {
+  outline: 2px solid var(--color-v2-blue-600);
+  outline-offset: 2px;
+}
+.er-foreground-task {
+  margin: 0 auto 0.25rem;
+  max-inline-size: 920px;
+  color: var(--color-v2-text-text-muted);
+  font-size: 0.78rem;
+}
+.er-foreground-task summary {
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-block-size: 24px;
+}
+.er-foreground-task pre {
+  max-block-size: 15dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .er-research-chip,
+  .er-output-refresh,
+  .er-research-file,
+  .er-foreground-task summary {
+    min-block-size: 40px;
+  }
+}

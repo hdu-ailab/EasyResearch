@@ -3,12 +3,14 @@ import { backgroundTaskEn, backgroundTaskZh } from "./background-task-messages";
 import { filePreviewEn, filePreviewZh } from "./file-preview-messages";
 import { fileReferenceEn, fileReferenceZh } from "./file-reference-messages";
 import { officePreviewEn, officePreviewZh } from "./office-preview-messages";
+import { researchWorkEn, researchWorkZh } from "./research-work-messages";
 import { skillMarketEn, skillMarketZh } from "./skill-marketplace-messages";
 import { skillsEn, skillsZh } from "./skills-messages";
 import { toolsEn, toolsZh } from "./tools-messages";
 import { updateEn, updateZh } from "./update-messages";
 
 export const en = {
+  ...researchWorkEn,
   ...updateEn,
   ...backgroundTaskEn,
   ...fileReferenceEn,
@@ -742,6 +744,7 @@ export const en = {
 export type MessageKey = keyof typeof en;
 
 export const zhCN: Record<MessageKey, string> = {
+  ...researchWorkZh,
   ...backgroundTaskZh,
   ...fileReferenceZh,
   ...filePreviewZh,

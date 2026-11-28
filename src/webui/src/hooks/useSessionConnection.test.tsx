@@ -223,6 +223,29 @@ describe("useSessionConnection", () => {
     });
     expect(result.current.view.backgroundTasks).toEqual([task]);
   });
+  it("a peer navigation during a local snapshot wins over stale history and stale editor text", async () => {
+    const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    const stale = deferred<SessionSnapshotDto>();
+    vi.mocked(api.navigateSessionTree).mockResolvedValue({
+      cancelled: false,
+      leafId: "A",
+      editorText: "from A",
+      branchRevision: 1,
+    });
+    vi.mocked(api.getSnapshot).mockReturnValueOnce(stale.promise).mockResolvedValue(initialSnapshot);
+    let navigation!: ReturnType<typeof result.current.navigateTree>;
+    act(() => {
+      navigation = result.current.navigateTree("A");
+    });
+    await waitFor(() => expect(api.getSnapshot).toHaveBeenCalledTimes(2));
+    emit({ type: "session_branch_changed", sessionId: "s1", leafId: "B", branchRevision: 2 });
+    await act(async () => {
+      stale.resolve({ ...initialSnapshot, timeline: [] });
+      expect(await navigation).toMatchObject({ cancelled: true });
+    });
+    expect(result.current.view.messages[0]?.text).toBe("snapshot text");
+  });
 
   it("hydrates the parent session and lets reconnect snapshots replace ordinary transcript state", async () => {
     const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));

@@ -46,6 +46,19 @@ async function renderComposer(props: Partial<React.ComponentProps<typeof ChatCom
 }
 
 describe("ChatComposer slash popover", () => {
+  it("a research starter focuses an editable draft; only an explicit send submits it", async () => {
+    const onSend = vi.fn();
+    const { user } = await renderComposer({ showResearchStarters: true, onSend });
+    await user.click(screen.getByRole("button", { name: "Automatic experiments" }));
+    const input = screen.getByRole("textbox", { name: "Message" });
+    expect(input).toHaveFocus();
+    expect((input as HTMLTextAreaElement).value).toMatch(/budget/i);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Paper reproduction" })).toBeNull();
+    fireEvent.change(input, { target: { value: "Use my dataset for at most two trials" } });
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenCalledExactlyOnceWith("Use my dataset for at most two trials");
+  });
   it("opens the skill marketplace from context suggestions without sending or changing the draft", async () => {
     const onDiscoverSkills = vi.fn();
     const onSend = vi.fn();

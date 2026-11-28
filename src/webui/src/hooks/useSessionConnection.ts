@@ -2,6 +2,7 @@ import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from "react";
 import type {
   ActiveSessionDto,
+  SessionBranchChangedEvent,
   SessionDeletedEventDto,
   SessionSnapshotDto,
   SubagentSupervisorEventDto,
@@ -88,6 +89,7 @@ interface GenerationToken {
 
 interface ConnectionToken extends GenerationToken {
   receivedStreamData: boolean;
+  branchRevision: number;
 }
 
 interface ConnectionTarget {
@@ -181,6 +183,7 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
   const [notice, setNotice] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const connectionTokenRef = useRef<ConnectionToken | null>(null);
+  const navigationRef = useRef<{ connection: ConnectionToken } | null>(null);
   const sendOperationRef = useRef<GenerationToken | null>(null);
   const pendingStreamReadyRef = useRef<PendingStreamReady | null>(null);
   const runGenerationRef = useRef(0);
@@ -249,6 +252,7 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
       generation: connectionTarget.generation,
       active: true,
       receivedStreamData: false,
+      branchRevision: 0,
     };
     connectionTokenRef.current = connectionToken;
     setFileWatchLeaseId(null);
@@ -328,6 +332,23 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
         setNotice((current) => (current === tRef.current("work.connectionLost") ? null : current));
         if (eventFrame.enqueue(event)) return;
         eventFrame.flush();
+        if (eventType(event) === "session_branch_changed") {
+          const changed = event as Partial<SessionBranchChangedEvent>;
+          if (
+            changed.sessionId !== sessionId ||
+            typeof changed.branchRevision !== "number" ||
+            !Number.isSafeInteger(changed.branchRevision) ||
+            changed.branchRevision <= connectionToken.branchRevision
+          )
+            return;
+          connectionToken.branchRevision = changed.branchRevision;
+          onEventRef.current?.(event);
+          // The initiating view already refreshes after the POST and owns its editor text.
+          // Peer views rehydrate through the normal snapshot/stream barrier.
+          if (navigationRef.current?.connection !== connectionToken)
+            setConnectionTarget((current) => ({ ...current, generation: current.generation + 1 }));
+          return;
+        }
         if (eventType(event) === "background_output_changed") {
           try {
             const changed = parseBackgroundOutputChanged(event);
@@ -666,30 +687,44 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
   const navigateTree = useCallback(
     async (entryId: string, options: TreeNavigationOptionsDto = {}) => {
       const connection = connectionTokenRef.current;
-      const current = () => mountedRef.current && !deletedRef.current && connectionTokenRef.current === connection;
       const cancelled: TreeNavigationResultDto = { cancelled: true, leafId: null };
-      if (!current()) return cancelled;
+      if (!connection || !mountedRef.current || deletedRef.current) return cancelled;
+      const operation = { connection };
+      navigationRef.current = operation;
+      const current = () =>
+        mountedRef.current &&
+        !deletedRef.current &&
+        navigationRef.current === operation &&
+        connectionTokenRef.current === connection;
       try {
         const result = await navigateSessionTree(sessionIdRef.current, entryId, options);
         if (!current()) return cancelled;
-        const backgroundRevision = backgroundRevisionRef.current;
-        const snapshot = await getSnapshot(sessionIdRef.current);
-        if (!current()) return cancelled;
-        updateSessionPath(snapshot.session.sessionFile ?? null);
-        rootStreamingRef.current = snapshot.session.isStreaming;
-        setStatus(snapshot.session.status);
-        setView((view) =>
-          mergeSnapshot(
-            view,
-            backgroundRevisionRef.current === backgroundRevision
-              ? snapshot
-              : { ...snapshot, backgroundTasks: view.backgroundTasks },
-          ),
-        );
-        return result;
+        for (;;) {
+          const revision = connection.branchRevision;
+          const backgroundRevision = backgroundRevisionRef.current;
+          const snapshot = await getSnapshot(sessionIdRef.current);
+          if (!current()) return cancelled;
+          if (revision !== connection.branchRevision) continue; // A real intervening branch event invalidated this read.
+          updateSessionPath(snapshot.session.sessionFile ?? null);
+          rootStreamingRef.current = snapshot.session.isStreaming;
+          setStatus(snapshot.session.status);
+          setView((view) =>
+            mergeSnapshot(
+              view,
+              backgroundRevisionRef.current === backgroundRevision
+                ? snapshot
+                : { ...snapshot, backgroundTasks: view.backgroundTasks },
+            ),
+          );
+          return result.branchRevision !== undefined && connection.branchRevision > result.branchRevision
+            ? cancelled
+            : result;
+        }
       } catch (error: unknown) {
         if (!current()) return cancelled;
         throw error;
+      } finally {
+        if (navigationRef.current === operation) navigationRef.current = null;
       }
     },
     [updateSessionPath],

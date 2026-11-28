@@ -92,6 +92,22 @@ Keep model choice out of Agent Markdown. Configure model and thinking defaults
 in global `easyresearch.agentDefaults`; see
 [Model Configuration](./model-configuration.md).
 
+### Show Delivered Files in Session Outputs
+
+If you replace `research-assistant.md`, ask your assistant to list files it delivers
+in its reply, with one file link per item:
+
+```md
+## Deliverables
+- [Experiment results](experiments/results/baseline.csv)
+- [Manuscript draft](manuscript/paper.pdf)
+```
+
+Paths are relative to the workspace. Work collects these links from the current
+session branch and checks the file again before opening it. For a stage checked
+against an agreed plan, use `## Accepted stages` followed by an item such as
+`- Baseline reproduction: [Plan](plan.md) · [Evidence](experiments/results/baseline.csv)`.
+
 ## Create A Skill
 
 Create `~/.easyresearch/agent/skills/evidence-audit/SKILL.md` for a global Skill,

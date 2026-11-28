@@ -30,7 +30,7 @@ function referenceError(error: unknown, path: string): DirectoryServiceError | u
 }
 
 /** Resolve links explicitly so a metadata probe cannot follow a link to a network share. */
-async function localPhysicalPath(path: string, signal?: AbortSignal, boundary?: string, links = 0): Promise<string | null> {
+async function localPhysicalPath(path: string, signal?: AbortSignal, boundary?: string, links = 0, containLeaf = false): Promise<string | null> {
   if (links > 40 || networkPath(path)) return null;
   const root = parse(path).root;
   let current = root;
@@ -43,8 +43,8 @@ async function localPhysicalPath(path: string, signal?: AbortSignal, boundary?: 
       const target = await readlink(current);
       if (networkPath(target)) return null;
       const destination = resolve(dirname(current), target);
-      if (boundary && i < parts.length - 1 && !contained(boundary, destination)) return null;
-      return localPhysicalPath(join(destination, ...parts.slice(i + 1)), signal, boundary, links + 1);
+      if (boundary && (containLeaf || i < parts.length - 1) && !contained(boundary, destination)) return null;
+      return localPhysicalPath(join(destination, ...parts.slice(i + 1)), signal, boundary, links + 1, containLeaf);
     }
     if (i < parts.length - 1 && !stat.isDirectory()) return null;
   }
@@ -58,10 +58,10 @@ function contained(root: string, path: string): boolean {
 }
 
 /** null means unprobed/non-file, never evidence authorizing a suffix replacement. */
-async function regularFile(path: string, signal?: AbortSignal, boundary?: string): Promise<boolean | null> {
+async function regularFile(path: string, signal?: AbortSignal, boundary?: string, requireContainedTarget = false): Promise<boolean | null> {
   try {
-    const physical = await localPhysicalPath(path, signal, boundary);
-    if (!physical || !(await lstat(physical)).isFile()) return null;
+    const physical = await localPhysicalPath(path, signal, boundary, 0, requireContainedTarget);
+    if (!physical || (requireContainedTarget && boundary && !contained(boundary, physical)) || !(await lstat(physical)).isFile()) return null;
     await access(physical, constants.R_OK);
     signal?.throwIfAborted();
     return true;
@@ -70,6 +70,28 @@ async function regularFile(path: string, signal?: AbortSignal, boundary?: string
     if (failure?.status === 404) return false;
     throw failure ?? error;
   }
+}
+
+/** Exact, workspace-contained files only. Delivery links never fall back to another same-named file. */
+export async function exactWorkspaceFiles(cwd: string, paths: Iterable<string>, signal?: AbortSignal): Promise<Map<string,string>> {
+  const found = new Map<string,string>();
+  if (networkPath(cwd)) return found;
+  const root = resolve(cwd);
+  const physicalRoot = await localPhysicalPath(root, signal);
+  if (!physicalRoot) return found;
+  for (const path of paths) {
+    signal?.throwIfAborted();
+    if (networkPath(path) || foreignDrive(path)) continue;
+    const exact = resolve(root, path);
+    if (!contained(root, exact)) continue;
+    try {
+      if (await regularFile(resolve(physicalRoot, relative(root, exact)), signal, physicalRoot, true)) found.set(path, exact);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!(error instanceof DirectoryServiceError) || ![400, 403, 404].includes(error.status)) throw error;
+    }
+  }
+  return found;
 }
 
 /** On-demand, metadata-only suffix traversal. No index, watchers, startup work, or Agent access. */

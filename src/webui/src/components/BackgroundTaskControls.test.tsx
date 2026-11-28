@@ -73,4 +73,15 @@ describe("BackgroundTaskControls", () => {
     expect(screen.getByRole("button", { name: "Move command to background" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Cancel agent tree: Sources" })).toBeEnabled();
   });
+  it("names the current assignment before expanding, and offers inspection rather than cancellation for a recent failure", async () => {
+    const props = { rootId: "root", pending: [], error: null, disabled: false, onCancel: vi.fn(), onPromote: vi.fn() };
+    const page = render(<BackgroundTaskControls {...props} tasks={tasks} />);
+    expect(screen.getByRole("button", { name: "Running tasks · 2" })).toHaveAccessibleDescription(/Sources/);
+    page.rerender(<BackgroundTaskControls {...props} tasks={[{ ...tasks[0]!, status: "error", blocking: false }]} />);
+    const trigger = screen.getByRole("button", { name: /Recent task failure/i });
+    expect(trigger).toHaveTextContent("Train");
+    await userEvent.setup().click(trigger);
+    expect(screen.getByRole("button", { name: "View command output: Train" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /Cancel command/ })).toBeNull();
+  });
 });

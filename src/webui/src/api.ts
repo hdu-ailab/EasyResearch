@@ -720,3 +720,4 @@ export function logoutProvider(providerId: string): Promise<void> {
 export function authFlowEventSource(flowId: string, handlers: AuthFlowHandlers): () => void {
   return connectAuthFlow(flowId, handlers);
 }
+export { getSessionDeliverables } from "./api/session-deliverables";

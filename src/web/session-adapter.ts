@@ -10,6 +10,7 @@ import type { ManagedShellService, ShellNotification } from "../background/shell
 import { repairRecoveredShellCalls } from "../background/shell-repair";
 import { RootBackgroundDelivery } from "./background-delivery";
 import { RootSuspensionQueue } from "./root-suspension";
+import { captureDeliveryText, type DeliveryText } from "./session-delivery-text";
 import { createLogger } from "../runtime/logger";
 import type {
   AgentSessionEvent,
@@ -111,6 +112,7 @@ export interface TreeNavigationResult {
   cancelled: boolean;
   editorText?: string;
   leafId: string | null;
+  branchRevision?: number;
 }
 
 /** Options accepted by the Web prompt path. Web sends always queue as steers
@@ -174,6 +176,7 @@ export interface InProcessAgentSession extends RuntimeSteeringSession {
   readonly sessionManager: {
     getTree(): SessionTreeNode[];
     getLeafId(): string | null;
+    getEntry(id: string): unknown;
     getEntries(): unknown[];
     getBranch(): unknown[];
   };
@@ -649,7 +652,7 @@ export function createPiAgentSessionCreator(deps: PiRuntimeDependencies): AgentS
 
 export interface SessionAdapter {
   start(): Promise<void>;
-  stop(): Promise<void>;
+  stop(beforeDispose?: (read: () => DeliveryText) => void): Promise<void>;
   suspend?(): Promise<void>;
   revokeSuspension?(): Promise<void>;
   prompt(message: string, options?: SteerPromptOptions): Promise<void>;
@@ -659,6 +662,7 @@ export interface SessionAdapter {
   setModel(provider: string, modelId: string): Promise<void>;
   setThinkingLevel(level: string): Promise<void>;
   getState(): Promise<SessionState>;
+  getDeliveryText(signal?: AbortSignal): DeliveryText;
   getTranscriptSnapshot(): Promise<{
     timeline: TranscriptTimelineEntryDto[];
     inlineUsage: ApiUsageRecordDto[];
@@ -1043,7 +1047,7 @@ class DirectSessionAdapter implements SessionAdapter {
     }
   }
 
-  stop(): Promise<void> { return this.close(false); }
+  stop(beforeDispose?: (read: () => DeliveryText) => void): Promise<void> { return this.close(false, beforeDispose); }
 
   suspend(): Promise<void> { return this.close(true); }
 
@@ -1057,7 +1061,7 @@ class DirectSessionAdapter implements SessionAdapter {
     this.suspendedRuntime = undefined;
   }
 
-  private async close(suspend: boolean): Promise<void> {
+  private async close(suspend: boolean, beforeDispose?: (read: () => DeliveryText) => void): Promise<void> {
     if (this.stopped) return;
     if (this.stopPromise) return this.stopPromise;
     this.suspending = suspend;
@@ -1153,6 +1157,8 @@ class DirectSessionAdapter implements SessionAdapter {
               await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
               this.sessionShutdownComplete = true;
             }
+            // General adapter admission is already closed; this settled native manager is still owned here.
+            beforeDispose?.(() => captureDeliveryText(session.sessionManager));
             session.dispose();
             this.sessionDisposeComplete = true;
           },
@@ -1564,6 +1570,10 @@ class DirectSessionAdapter implements SessionAdapter {
     };
   }
 
+  getDeliveryText(signal?: AbortSignal): DeliveryText {
+    return captureDeliveryText(this.requiredSession().sessionManager, signal);
+  }
+
   async getTranscriptSnapshot(): Promise<{
     timeline: TranscriptTimelineEntryDto[];
     inlineUsage: ApiUsageRecordDto[];
@@ -1737,8 +1747,10 @@ class DirectSessionAdapter implements SessionAdapter {
   }
 
   getBackgroundTasks(): BackgroundTask[] {
+    const shells = this.managed?.shellManager?.tasks() ?? [];
+    const lastFailure = shells.findLast(task => task.status === "error");
     return [...this.managed?.coordinator.backgroundTasks?.() ?? [],
-      ...this.managed?.shellManager?.tasks().filter((task) => task.status === "running") ?? []];
+      ...shells.filter(task => task.status === "running" || task === lastFailure)];
   }
 
   async promoteBackground(): Promise<void> {
@@ -1749,7 +1761,7 @@ class DirectSessionAdapter implements SessionAdapter {
 
   async cancelBackground(taskId: string): Promise<void> {
     this.requiredSession();
-    const task = this.getBackgroundTasks().find((item) => item.id === taskId);
+    const task = this.getBackgroundTasks().find((item) => item.id === taskId && item.status === "running");
     if (!task) throw new Error("Unknown background task");
     if (task.kind === "shell") await this.managed!.shellManager!.cancel(taskId);
     else await this.managed!.coordinator.cancelTask(taskId);

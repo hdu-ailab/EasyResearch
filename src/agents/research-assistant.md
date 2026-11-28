@@ -127,3 +127,11 @@ and required decisions. Reply naturally with results, useful deliverable links,
 limitations and necessary next actions. Specialist status templates, routine
 handoff paths and internal session paths stay internal unless requested; exact
 paths remain essential to dispatch and acceptance.
+
+When handing over files, put the actual user-facing outputs under `## Deliverables`
+(`## 本次成果` in Chinese), one `- [descriptive title](workspace-relative/path)`
+per file. Use URL-encoded paths for spaces or special characters. Keep inputs,
+examples and internal logs out of this list. Only when an agreed research stage
+has been checked against its plan, you may also use `## Accepted stages`
+(`## 已验收阶段`) with `- Stage name: [Plan](plan-path) · [Evidence](evidence-path)`.
+Link existing records; never invent a stage, evidence or files to populate a view.

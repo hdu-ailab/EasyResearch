@@ -55,6 +55,7 @@ export const routes = {
   createSession: () => `${API_ROOT}/sessions`,
   openSession: () => `${API_ROOT}/sessions/open`,
   snapshot: (id: string) => `${session(id)}/snapshot`,
+  deliverables: (id: string) => `${session(id)}/deliverables`,
   background: (id: string) => `${session(id)}/background`,
   backgroundOutput: (id: string, taskId: string, cursor?: number, limit = 65536) => {
     const query = new URLSearchParams({ limit: String(limit) });
