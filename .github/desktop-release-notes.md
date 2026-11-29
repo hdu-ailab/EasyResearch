@@ -2,19 +2,17 @@
 
 EasyResearch Desktop runs the same EasyResearch backend and Web interface as the npm CLI. It embeds the matching native EasyResearch executable, so Node and Bun are not required at runtime.
 
-## 0.1.26 highlights
+## 0.1.27 highlights
 
-- Fix repeated Markdown/raw-text flashes in assistant and subagent output. Rendered paragraphs, tables and headings stay visible while parsing catches up, including completion and Stop.
-- Add a subtle **180 ms fade-in for newly arriving assistant words**, without replaying existing text. Respect reduced-motion preferences.
-- Preserve paragraph identity and selected word prefixes during streaming; keep the reading position when scrolling away from the latest output.
-- Fix Mermaid recovery after incomplete streamed syntax and clear stale diagram state when content is replaced.
+- Open **Session outputs** to find files the Research Assistant explicitly delivered on the current conversation branch. Each file is checked again before opening in the preview.
+- See what is running and which step failed, even when tasks overlap. You can reopen a failed command’s output and exit status. Accepted research stages link to both the plan and the evidence.
+- Start a new conversation with a **Literature review**, **Paper reproduction**, **Automatic experiments**, or **Full research project** template. Each fills in an editable draft and waits for you to send it.
 
-## 0.1.26 更新
+## 0.1.27 更新
 
-- 修复助手与子 Agent 输出反复闪回 Markdown 源码的问题。解析过程中保持已排版的正文、表格和标题，回复结束或停止时也保持稳定。
-- 助手新增词语采用 **180ms 淡入**，已有文字不重复播放动画，并适配减少动画设置。
-- 保持段落节点与已输出词语的选区稳定，向上阅读时保留当前滚动位置。
-- 修复 Mermaid 流式语法补全后的恢复，以及替换内容时残留旧图的问题。
+- 打开**本次成果**，即可找到研究助手在当前会话分支明确交付的文件，点击时会再次核验文件并打开预览。
+- **当前任务**同时展示正在执行的步骤和失败步骤。命令失败后仍可查看输出和退出状态；已验收的科研阶段可追溯到计划与证据。
+- 新会话提供**文献综述、论文复现、自动实验、完整科研项目**四个模板。选择后只填入可编辑草稿，由你决定何时发送。
 
 ## Downloads
 
@@ -26,7 +24,7 @@ EasyResearch Desktop runs the same EasyResearch backend and Web interface as the
 For Linux ARM64, replace the version below with the downloaded release:
 
 ```bash
-version=0.1.26
+version=0.1.27
 chmod +x "EasyResearch-${version}-linux-arm64.AppImage"
 "./EasyResearch-${version}-linux-arm64.AppImage"
 ```
@@ -34,7 +32,7 @@ chmod +x "EasyResearch-${version}-linux-arm64.AppImage"
 Or install the Debian/Ubuntu package and open EasyResearch from the applications menu:
 
 ```bash
-version=0.1.26
+version=0.1.27
 sudo apt install "./EasyResearch-${version}-linux-arm64.deb"
 ```
 
