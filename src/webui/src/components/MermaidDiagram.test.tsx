@@ -29,9 +29,10 @@ describe("MermaidDiagram", () => {
 
   it("loads Mermaid on the first diagram and reuses the initialized runtime", async () => {
     expect(mermaidMock.moduleLoads).toBe(0);
-    const first = render(<MermaidDiagram source="graph TD; A-->B" />);
-    expect(first.container.textContent).toContain("…");
+    render(<MermaidDiagram source="graph TD; A-->B" />);
+    expect(screen.getByRole("status", { name: "Rendering diagram" })).toBeVisible();
     expect(await screen.findByTestId("mermaid-svg")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
 
     render(<MermaidDiagram source="graph TD; B-->C" />);
     await waitFor(() => expect(screen.getAllByTestId("mermaid-svg")).toHaveLength(2));
@@ -54,6 +55,7 @@ describe("MermaidDiagram", () => {
     mermaidMock.runtime.render.mockRejectedValue(new Error("parse failed"));
     render(<MermaidDiagram source="not a diagram" />);
     expect(await screen.findByText("not a diagram")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("renders distinct diagram identities across mounts and source changes without secure-context crypto", async () => {

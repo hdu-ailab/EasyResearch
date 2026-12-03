@@ -75,17 +75,18 @@ describe("transcript render isolation", () => {
       streaming: true,
       isThinking: true,
     });
-    const view = render(<ChatTranscript messages={[source]} tools={[]} hydrationScope="live-policy" />, {
+    const view = render(<ChatTranscript messages={[source]} tools={[]} pending hydrationScope="live-policy" />, {
       wrapper: PreferencesProvider,
     });
     hydrateTranscript(view.container);
     expect(screen.getByText("LIVE_THOUGHT")).toBeVisible();
+    expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
     const answer = screen.getByTestId("transcript-row-live").querySelector("[data-message-body]");
     expect(answer).toHaveTextContent("Visible answer");
     store(hidden);
     fireEvent(window, new StorageEvent("storage", { key: STORAGE_KEY }));
     expect(screen.queryByText("LIVE_THOUGHT")).toBeNull();
-    expect(screen.getByRole("status")).toHaveTextContent("Thinking");
+    expect(screen.getByRole("status", { name: "Working" })).toHaveTextContent("Working");
     expect(screen.getByTestId("transcript-row-live").querySelector("[data-message-body]")).toBe(answer);
     store(expanded);
     fireEvent(window, new StorageEvent("storage", { key: STORAGE_KEY }));

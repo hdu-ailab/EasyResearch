@@ -312,6 +312,34 @@ it("authoritative reconnect replaces remaining time/recovery and malformed or fo
   expect(api.openSession).not.toHaveBeenCalled();
 });
 
+it("shows run feedback through partial output but gives backoff and recovery their own status", async () => {
+  await mount(
+    rootSnapshot({
+      session: { id: "root", cwd: "/fixture", isStreaming: true, status: "running" },
+      timeline: [
+        {
+          kind: "message",
+          entryId: "partial",
+          message: { role: "assistant", content: [{ type: "text", text: "Still working" }], timestamp: 1 } as never,
+        },
+      ],
+    }),
+  );
+  expect(screen.getByRole("status", { name: "Working" })).toBeVisible();
+  emit(stateEvent("root", null, backoff("try again")));
+  expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
+  expect(screen.getByText("retrying in 8s")).toBeVisible();
+  emit(stateEvent("root", failure("root")));
+  expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
+  expect(retryButton()).toBeVisible();
+  emit({ type: "agent_settled" });
+  emit(stateEvent("root", null));
+  expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
+  expect(screen.getByTestId("transcript-row-partial").querySelector("[data-message-body]")).toHaveTextContent(
+    "Still working",
+  );
+});
+
 it("keeps Stop available for a paused root and clears pending admission only from authoritative state", async () => {
   const user = userEvent.setup();
   const pending = deferred<Awaited<ReturnType<typeof api.retryModelRequest>>>();

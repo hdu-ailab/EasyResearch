@@ -2597,7 +2597,7 @@ describe("WorkPage", () => {
     expect(api.sendPrompt).not.toHaveBeenCalled();
   });
 
-  it("renders a working agent row on send and replaces it with the first real output", async () => {
+  it("keeps one working status after intermediate text and tool argument deltas until the run settles", async () => {
     const user = userEvent.setup();
     stubEvents();
     render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
@@ -2623,11 +2623,17 @@ describe("WorkPage", () => {
       type: "message_update",
       assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "on it" },
     });
-    await waitFor(() => expect(screen.queryByLabelText("Working")).toBeNull());
     expect(await screen.findByText(paragraphText("on it"))).toBeTruthy();
+    emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "toolcall_delta", contentIndex: 1, delta: '{"path":' },
+    });
+    expect(screen.getByRole("status", { name: "Working" })).toBe(working);
+    emit({ type: "agent_settled" });
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Working" })).toBeNull());
   });
 
-  it("replaces the working agent row when the first real output is a tool call", async () => {
+  it("keeps the working status during a tool-first run and clears it on Stop", async () => {
     const user = userEvent.setup();
     stubEvents();
     render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
@@ -2639,6 +2645,7 @@ describe("WorkPage", () => {
     await user.click(screen.getByRole("button", { name: /send/i }));
     expect(await screen.findByLabelText("Working")).toBeTruthy();
 
+    emit({ type: "agent_start" });
     emit({
       type: "tool_execution_start",
       toolCallId: "t1",
@@ -2646,8 +2653,10 @@ describe("WorkPage", () => {
       args: { command: "ls" },
     });
 
-    await waitFor(() => expect(screen.queryByLabelText("Working")).toBeNull());
     await expectBashState("running");
+    expect(screen.getByRole("status", { name: "Working" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Stop", exact: true }));
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Working" })).toBeNull());
   });
 
   it("jumps to the bottom on send even when the transcript was scrolled up", async () => {

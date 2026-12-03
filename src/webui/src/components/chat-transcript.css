@@ -32,33 +32,9 @@
   }
 
   .er-chat-working {
-    position: relative;
-    inline-size: fit-content;
-    overflow: clip;
     list-style: none;
-    color: var(--color-v2-text-text-muted);
     font-size: var(--v2-chat-font-size);
     line-height: 1.75;
-  }
-
-  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    @supports (mask-image: linear-gradient(90deg, transparent, black)) {
-      /* Move the highlight window, counter-moving its text so the letters stay still. */
-      .er-chat-working > span {
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-        user-select: none;
-        mask-image: linear-gradient(90deg, transparent, black, transparent);
-        animation: er-working-sweep 1.2s linear infinite;
-      }
-      .er-chat-working > span::before {
-        content: attr(data-label);
-        display: block;
-        color: var(--color-v2-text-text-base);
-        animation: er-working-sweep 1.2s linear infinite reverse;
-      }
-    }
   }
 
   .er-chat-message-body {
@@ -272,14 +248,5 @@
   .er-chat-subagent-preview {
     margin-left: 22px;
     font-size: 12.5px;
-  }
-}
-
-@keyframes er-working-sweep {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(100%);
   }
 }

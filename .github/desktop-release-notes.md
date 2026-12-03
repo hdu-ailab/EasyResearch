@@ -2,15 +2,15 @@
 
 EasyResearch Desktop runs the same EasyResearch backend and Web interface as the npm CLI. It embeds the matching native EasyResearch executable, so Node and Bun are not required at runtime.
 
-## 0.1.28 highlights
+## 0.1.29 highlights
 
-- While waiting for a reply, the conversation shows an animated **Working** label instead of three dots. It gives way to the answer or live activity and stays static when reduced motion is enabled.
-- The **Recent task failure** summary now fits within the message composer’s width. Long commands are shortened in the summary, and the expand button stays visible on narrow screens so you can inspect the output.
+- **Working** now stays visible while an Agent continues after an intermediate reply, generates tool arguments or runs a tool. Live reasoning, retry and compaction retain their own feedback; stopping or finishing clears the working status.
+- Diagram loading now shows **Rendering diagram** with the same text animation instead of a bare ellipsis. Reduced-motion and high-contrast modes keep the text static.
 
-## 0.1.28 更新
+## 0.1.29 更新
 
-- 主对话和子任务在等待回复时显示带扫光动画的**工作中**，不再显示静态三个点。正文或思考内容出现后，提示自动让位；开启“减少动态效果”时只显示文字。
-- **最近失败的任务**提示不再超出输入框宽度。长命令在摘要中自动截断，窄屏上也能看到展开按钮，方便查看命令输出。
+- 智能体输出中间回复、生成工具参数或执行工具时，**工作中**提示会持续显示，不再过早消失。实时思考、重试和上下文压缩显示各自状态，停止或完成后清除工作提示。
+- 图表加载时改为带文字动画的**正在渲染图表**，移除剩余的省略号占位。减少动态效果和高对比度模式下保持静态文字。
 
 ## Downloads
 
@@ -22,7 +22,7 @@ EasyResearch Desktop runs the same EasyResearch backend and Web interface as the
 For Linux ARM64, replace the version below with the downloaded release:
 
 ```bash
-version=0.1.28
+version=0.1.29
 chmod +x "EasyResearch-${version}-linux-arm64.AppImage"
 "./EasyResearch-${version}-linux-arm64.AppImage"
 ```
@@ -30,7 +30,7 @@ chmod +x "EasyResearch-${version}-linux-arm64.AppImage"
 Or install the Debian/Ubuntu package and open EasyResearch from the applications menu:
 
 ```bash
-version=0.1.28
+version=0.1.29
 sudo apt install "./EasyResearch-${version}-linux-arm64.deb"
 ```
 

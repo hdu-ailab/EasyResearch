@@ -33,6 +33,7 @@ import { MarkdownBlock } from "./MarkdownBlock";
 import { SubagentCompletionCard } from "./SubagentCompletionCard";
 import { SubagentToolCard } from "./SubagentToolCard";
 import { ThinkingPreview } from "./ThinkingPreview";
+import { WorkingIndicator } from "./WorkingIndicator";
 
 function Chevron({ open }: { open: boolean }) {
   return open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />;
@@ -369,9 +370,8 @@ export function TranscriptActivity(props: ActivityProps) {
         />
       ) : entry.kind === "thinking" ? (
         entry.concealed ? (
-          <li className="er-chat-activity-trigger" role="status">
-            <span className="v2-spinner" aria-hidden />
-            {t("transcript.thinking")}
+          <li className="er-chat-activity-trigger">
+            <WorkingIndicator label={t("transcript.working")} />
           </li>
         ) : (
           <ReasoningBlock

@@ -54,6 +54,7 @@ import {
   SummaryRow,
   TranscriptActivity,
 } from "./TranscriptActivityRows";
+import { WorkingIndicator } from "./WorkingIndicator";
 import "./chat-transcript.css";
 import { useViewActivityRef } from "../view-activity";
 
@@ -65,7 +66,7 @@ export interface ChatTranscriptProps {
   hydrationRevision?: number;
   hydrationScope?: string;
   emptyHint?: string;
-  /** The selected agent is awaiting or producing output; visible live activity takes precedence. */
+  /** The selected agent is running; live reasoning and compaction supply their own feedback. */
   pending?: boolean;
   compactionState?: CompactionStateDto;
   onViewDetails?: (toolCallId: string, step?: number) => void;
@@ -366,11 +367,9 @@ function MessageRow({
 
 function PendingRow() {
   const { t } = useI18n();
-  const label = t("transcript.working");
   return (
-    <li className="er-chat-working" role="status" aria-label={label}>
-      {label}
-      <span aria-hidden="true" data-label={label} />
+    <li className="er-chat-working">
+      <WorkingIndicator label={t("transcript.working")} />
     </li>
   );
 }

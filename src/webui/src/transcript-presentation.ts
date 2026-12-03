@@ -128,7 +128,7 @@ export function projectTranscript(
   } = {},
 ): PresentationEntry[] {
   const result: PresentationEntry[] = [];
-  let showsLiveOutput = false;
+  let showsLiveThinking = false;
   const compacting = options.compactionState && options.compactionState !== "idle";
   let adjacent: ActivityEntry[] = [];
   const flush = () => {
@@ -170,13 +170,11 @@ export function projectTranscript(
   };
   for (const entry of entries) {
     if ("name" in entry || ("kind" in entry && entry.kind === "subagent-completion")) {
-      // A supervised child can keep working independently of its caller's next reply.
-      if ("name" in entry && entry.running && !entry.done && !entry.supervised) showsLiveOutput = true;
       activity(entry);
       continue;
     }
     if ("kind" in entry) {
-      if (entry.kind === "pending" && (showsLiveOutput || compacting)) continue;
+      if (entry.kind === "pending" && (showsLiveThinking || compacting)) continue;
       flush();
       result.push(entry);
       continue;
@@ -190,7 +188,8 @@ export function projectTranscript(
       continue;
     }
     if (entry.role === "assistant") {
-      if (entry.streaming && (entry.isThinking || entry.text.trim() || entry.error)) showsLiveOutput = true;
+      // Intermediate prose/tools do not settle a run. Only a live thought occupies its status slot.
+      if (entry.streaming && entry.isThinking) showsLiveThinking = true;
       // Empty, unpersisted stream cursors are not replies. Persisted rows can own full-entry links.
       if (!entry.entryId && !entry.text.trim() && !entry.reasoning && !entry.isThinking && !entry.error) {
         usage(entry);

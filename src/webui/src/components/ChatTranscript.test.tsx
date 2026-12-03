@@ -391,7 +391,7 @@ describe("ChatTranscript", () => {
       latestActivity: { kind: "thinking", text: "hidden child thought", active: true },
     });
     const view = renderTranscript(<ChatTranscript messages={[thinking]} tools={[child]} />, { timelineDetail: quiet });
-    expect(screen.getByRole("status")).toHaveTextContent("Thinking");
+    expect(screen.getByRole("status", { name: "Working" })).toHaveTextContent("Working");
     expect(screen.getByRole("button", { name: /Search.*Running/ })).toBeVisible();
     expect(screen.queryByText("hidden root thought")).toBeNull();
     expect(screen.queryByText("hidden child thought")).toBeNull();
@@ -420,15 +420,18 @@ describe("ChatTranscript", () => {
       tool({ key: "hidden", output: "hidden ordinary output" }),
       tool({ key: "failed", name: "write", output: "Permission denied", error: true, order: 2 }),
     ];
-    const view = renderTranscript(<ChatTranscript messages={messages} tools={tools} compactionState="queued" />, {
-      timelineDetail: quiet,
-    });
+    const view = renderTranscript(
+      <ChatTranscript messages={messages} tools={tools} pending compactionState="queued" />,
+      {
+        timelineDetail: quiet,
+      },
+    );
     expect(screen.getByText("Answer remains")).toBeVisible();
     expect(screen.queryByText("Hidden thought")).toBeNull();
     expect(screen.queryByText("hidden ordinary output")).toBeNull();
     expect(screen.getByText("Permission denied")).toBeVisible();
     expect(screen.getByRole("status")).toHaveTextContent("Compaction queued");
-    view.rerender(<ChatTranscript messages={messages} tools={tools} compactionState="running" />);
+    view.rerender(<ChatTranscript messages={messages} tools={tools} pending compactionState="running" />);
     expect(screen.getByRole("status")).toHaveTextContent("Compacting context");
     expect(screen.queryByRole("button", { name: "Session compacted" })).toBeNull();
     view.rerender(
@@ -828,7 +831,7 @@ describe("ChatTranscript", () => {
     expect(row.style.paddingBottom).toBe("12px");
   });
 
-  it("shows one status until the selected agent has output, never treating status as a reply", () => {
+  it("keeps one run status alongside intermediate output, never treating status as a reply", () => {
     const waiting = msg({ key: "child", label: "search", text: "", streaming: true });
     const view = renderTranscript(<ChatTranscript messages={[]} tools={[]} pending />);
     const status = screen.getByRole("status", { name: "Working" });
@@ -838,7 +841,7 @@ describe("ChatTranscript", () => {
     expect(scrollContainer().querySelector("[data-message-body]")).toBeNull();
 
     view.rerender(<ChatTranscript messages={[{ ...waiting, text: "..." }]} tools={[]} pending />);
-    expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
+    expect(screen.getByRole("status", { name: "Working" })).toBe(status);
     expect(scrollContainer().querySelector("[data-message-body]")).toHaveTextContent("...");
 
     view.rerender(<ChatTranscript messages={[{ ...waiting, streaming: false }]} tools={[]} />);
@@ -846,13 +849,13 @@ describe("ChatTranscript", () => {
     expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
   });
 
-  it("hands waiting feedback to foreground work and restores it between steps", () => {
+  it("keeps run feedback during foreground work and between steps until settlement", () => {
     const running = tool({ running: true, done: false });
     const view = renderTranscript(<ChatTranscript messages={[]} tools={[running]} pending />);
-    expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
+    const status = screen.getByRole("status", { name: "Working" });
     expect(screen.getByRole("button", { name: /grep/ })).toBeVisible();
     view.rerender(<ChatTranscript messages={[]} tools={[{ ...running, running: false, done: true }]} pending />);
-    expect(screen.getByRole("status", { name: "Working" })).toBeVisible();
+    expect(screen.getByRole("status", { name: "Working" })).toBe(status);
     view.rerender(<ChatTranscript messages={[]} tools={[{ ...running, running: false, done: true }]} />);
     expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
   });

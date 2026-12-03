@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { useI18n } from "../i18n/useI18n";
+import { WorkingIndicator } from "./WorkingIndicator";
 
 export interface MermaidDiagramProps {
   source: string;
@@ -18,6 +20,7 @@ function loadMermaid(): Promise<MermaidRuntime> {
 }
 
 export function MermaidDiagram({ source }: MermaidDiagramProps) {
+  const { t } = useI18n();
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -51,7 +54,7 @@ export function MermaidDiagram({ source }: MermaidDiagramProps) {
     return <pre className="whitespace-pre-wrap font-mono text-[12px] text-v2-text-text-muted">{source}</pre>;
   }
   if (!svg) {
-    return <div className="v2-md animate-pulse text-v2-text-text-faint">…</div>;
+    return <WorkingIndicator label={t("transcript.renderingDiagram")} />;
   }
   // Mermaid is initialized with securityLevel="strict" above; its SVG output is the trusted render result.
   // biome-ignore lint/security/noDangerouslySetInnerHtml: Mermaid strict-mode output must be mounted as SVG markup.
