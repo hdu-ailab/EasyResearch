@@ -1035,11 +1035,12 @@ async function restartCompiledDaemon(
     throw new Error("typed runtime restart returned an invalid old-boot acceptance");
   }
 
-  const status = await pollSmokeCondition("compiled daemon successor readiness", async () => {
-    const candidate = await readDaemonStatus(base);
-    return candidate.bootId !== oldBootId ? candidate : undefined;
+  // HTTP can listen before the owner publishes server.pid. Wait for the same
+  // authenticated record+runtime boundary as first startup, not just a new boot.
+  const { status, identity } = await pollSmokeCondition("compiled daemon successor readiness", async () => {
+    const candidate = await readAuthenticatedDaemonReadiness(base);
+    return candidate.status.bootId !== oldBootId ? candidate : undefined;
   }, true);
-  const identity = readDaemonIdentity();
   smokeDiagnosticSecrets.push(identity.token);
   assertSmokeRuntimeReplacement({
     before,
