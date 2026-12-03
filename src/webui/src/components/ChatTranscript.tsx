@@ -65,7 +65,7 @@ export interface ChatTranscriptProps {
   hydrationRevision?: number;
   hydrationScope?: string;
   emptyHint?: string;
-  /** While true, renders a working agent row under the newest user message. */
+  /** The selected agent is awaiting or producing output; visible live activity takes precedence. */
   pending?: boolean;
   compactionState?: CompactionStateDto;
   onViewDetails?: (toolCallId: string, step?: number) => void;
@@ -222,7 +222,7 @@ function MessageRow({
   const roleKey = ROLE_LABELS[message.role];
   const label = message.label ? agentDisplayName(t, message.label) : roleKey ? t(roleKey) : message.role;
   const isYou = message.role === "user" && message.label == null;
-  const hasBody = Boolean(message.text.trim()) || (message.streaming && !message.reasoning && !message.isThinking);
+  const hasBody = Boolean(message.text.trim());
   const isChatMessage = message.role === "user" || message.role === "assistant";
   const canEdit = isYou && !message.streaming && !message.error && meta !== undefined;
   const canCopy = isChatMessage && !message.streaming && Boolean(message.text.trim());
@@ -366,13 +366,11 @@ function MessageRow({
 
 function PendingRow() {
   const { t } = useI18n();
+  const label = t("transcript.working");
   return (
-    <li className="er-chat-message" aria-label={t("transcript.working")}>
-      <span className="er-chat-message-label">{t("transcript.researchAssistant")}</span>
-      <div className="er-chat-activity-trigger">
-        <span className="v2-spinner" aria-hidden />
-        <span className="text-[12px] text-v2-text-text-faint">{t("transcript.workingInProgress")}</span>
-      </div>
+    <li className="er-chat-working" role="status" aria-label={label}>
+      {label}
+      <span aria-hidden="true" data-label={label} />
     </li>
   );
 }

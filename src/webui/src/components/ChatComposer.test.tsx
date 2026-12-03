@@ -1034,7 +1034,7 @@ describe("ChatComposer single running-state button (ADR-083)", () => {
     expect(input).toHaveFocus();
     expect(input).toHaveStyle({ outline: "none" });
     const shell = input.closest("form");
-    expect(shell).toHaveClass("rounded-xl", "max-w-[920px]", "border-v2-grey-200", "focus-within:border-v2-grey-400");
+    expect(shell).toHaveClass("rounded-xl", "border-v2-grey-200", "focus-within:border-v2-grey-400");
     expect(shell).toContainElement(screen.getByRole("button", { name: /send/i }));
     expect(shell?.className).not.toContain("has-[textarea:focus-visible]:outline");
     expect(shell?.className).not.toContain("focus-within:border-v2-blue-600");

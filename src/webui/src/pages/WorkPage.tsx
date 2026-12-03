@@ -909,6 +909,15 @@ function SessionWorkPage({
   const activeView = activeChildId ? childViews[activeChildId] : undefined;
   const transcriptView = activeTab === RESEARCH_ASSISTANT_AGENT ? sessionView : activeView;
   const selectedAgent = tabsState.tabs.find((tab) => tab.key === activeTab);
+  const transcriptWorking =
+    !connection.deleted &&
+    status !== "stopped" &&
+    !selectedAgent?.awaitingRetry &&
+    !transcriptView?.retry &&
+    !transcriptView?.llmRecovery &&
+    (transcriptView?.activeMessageKey !== undefined ||
+      transcriptView?.isStreaming ||
+      (activeTab === RESEARCH_ASSISTANT_AGENT ? pendingOutput : selectedAgent?.running));
   const retryAgentLabel =
     activeTab === RESEARCH_ASSISTANT_AGENT
       ? agentDisplayName(t, sessionView.subagentName ?? RESEARCH_ASSISTANT_AGENT)
@@ -1810,7 +1819,7 @@ function SessionWorkPage({
                   completions={activeCompletions}
                   compactionState={transcriptView?.compactionState}
                   emptyHint={activeTab === RESEARCH_ASSISTANT_AGENT ? undefined : t("work.noMessagesYet")}
-                  pending={pendingOutput && activeTab === RESEARCH_ASSISTANT_AGENT}
+                  pending={transcriptWorking}
                   onViewDetails={openSubagentTool}
                   messageMeta={activeTab === RESEARCH_ASSISTANT_AGENT ? messageMeta : undefined}
                   onEditMessage={
@@ -1841,14 +1850,9 @@ function SessionWorkPage({
                 />
               </TranscriptFileReferences>
             </div>
-            <footer className="sticky bottom-0 z-10 w-full shrink-0 bg-v2-background-bg-base px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] min-[820px]:pb-5">
+            <footer className="sticky bottom-0 z-10 grid w-full shrink-0 grid-cols-[minmax(0,1000px)] justify-center bg-v2-background-bg-base px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] min-[820px]:pb-5">
               {rootResearchView && !sessionView.retry && !sessionView.llmRecovery ? (
-                <ForegroundTaskSummary
-                  tools={rootTools}
-                  since={lastUserOrder}
-                  streaming={sessionView.isStreaming}
-                  hasRunningBackground={backgroundTasks.some((task) => task.status === "running")}
-                />
+                <ForegroundTaskSummary tools={rootTools} since={lastUserOrder} />
               ) : null}
               {!connection.deleted && !sessionView.subagentName ? (
                 <BackgroundTaskControls

@@ -828,13 +828,33 @@ describe("ChatTranscript", () => {
     expect(row.style.paddingBottom).toBe("12px");
   });
 
-  it("renders a working agent row while pending", () => {
-    renderTranscript(<ChatTranscript messages={[]} tools={[]} pending />);
-    const row = screen.getByLabelText("Working");
-    expect(row.textContent).toContain("Working…");
-    expect(row.textContent).toContain("Research Assistant");
-    expect(row.querySelector(".v2-spinner")).toBeTruthy();
-    expect(row.querySelector(".v2-caret")).toBeNull();
+  it("shows one status until the selected agent has output, never treating status as a reply", () => {
+    const waiting = msg({ key: "child", label: "search", text: "", streaming: true });
+    const view = renderTranscript(<ChatTranscript messages={[]} tools={[]} pending />);
+    const status = screen.getByRole("status", { name: "Working" });
+    expect(status).toHaveTextContent(/^Working$/);
+    view.rerender(<ChatTranscript messages={[waiting]} tools={[]} pending />);
+    expect(screen.getByRole("status", { name: "Working" })).toBe(status);
+    expect(scrollContainer().querySelector("[data-message-body]")).toBeNull();
+
+    view.rerender(<ChatTranscript messages={[{ ...waiting, text: "..." }]} tools={[]} pending />);
+    expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
+    expect(scrollContainer().querySelector("[data-message-body]")).toHaveTextContent("...");
+
+    view.rerender(<ChatTranscript messages={[{ ...waiting, streaming: false }]} tools={[]} />);
+    expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+  });
+
+  it("hands waiting feedback to foreground work and restores it between steps", () => {
+    const running = tool({ running: true, done: false });
+    const view = renderTranscript(<ChatTranscript messages={[]} tools={[running]} pending />);
+    expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
+    expect(screen.getByRole("button", { name: /grep/ })).toBeVisible();
+    view.rerender(<ChatTranscript messages={[]} tools={[{ ...running, running: false, done: true }]} pending />);
+    expect(screen.getByRole("status", { name: "Working" })).toBeVisible();
+    view.rerender(<ChatTranscript messages={[]} tools={[{ ...running, running: false, done: true }]} />);
+    expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
   });
 
   it("pins to the bottom on content change, unpins on a wheel gesture, and re-pins at the bottom", () => {
@@ -1298,13 +1318,15 @@ describe("ChatTranscript", () => {
   it("shows active thinking before the first reasoning token arrives", () => {
     renderTranscript(
       <ChatTranscript
-        messages={[msg({ key: "starting", reasoning: undefined, isThinking: true, text: "..." })]}
+        messages={[msg({ key: "starting", reasoning: undefined, isThinking: true, streaming: true, text: "" })]}
         tools={[]}
+        pending
       />,
     );
 
     expect(screen.getByText("Thinking")).toHaveClass("text-v2-text-text-faint");
     expect(screen.getByText("Thinking")).not.toHaveClass("v2-thinking-active");
+    expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
     expect(screen.queryByRole("button", { name: /details/i })).toBeNull();
   });
 

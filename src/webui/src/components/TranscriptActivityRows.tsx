@@ -371,7 +371,7 @@ export function TranscriptActivity(props: ActivityProps) {
         entry.concealed ? (
           <li className="er-chat-activity-trigger" role="status">
             <span className="v2-spinner" aria-hidden />
-            {t(entry.message.isThinking ? "transcript.thinking" : "transcript.workingInProgress")}
+            {t("transcript.thinking")}
           </li>
         ) : (
           <ReasoningBlock

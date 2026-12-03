@@ -2607,15 +2607,21 @@ describe("WorkPage", () => {
     expect(input).toBeEnabled();
     fireEvent.change(input, { target: { value: "continue please" } });
     await user.click(screen.getByRole("button", { name: /send/i }));
-    expect(await screen.findByLabelText("Working")).toBeTruthy();
+    const working = await screen.findByRole("status", { name: "Working" });
     emit({
       type: "message_start",
       message: { id: "m0", role: "user", content: [{ type: "text", text: "continue please" }] },
     });
-    expect(screen.getByLabelText("Working")).toBeTruthy();
+    emit({ type: "agent_start" });
+    expect(screen.getByRole("status", { name: "Working" })).toBe(working);
     emit({
       type: "message_start",
-      message: { id: "m1", role: "assistant", content: [{ type: "text", text: "on it" }] },
+      message: { id: "m1", role: "assistant", content: [] },
+    });
+    expect(screen.getByRole("status", { name: "Working" })).toBe(working);
+    emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "on it" },
     });
     await waitFor(() => expect(screen.queryByLabelText("Working")).toBeNull());
     expect(await screen.findByText(paragraphText("on it"))).toBeTruthy();

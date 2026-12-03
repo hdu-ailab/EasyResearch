@@ -60,8 +60,8 @@
   outline-offset: 2px;
 }
 .er-foreground-task {
-  margin: 0 auto 0.25rem;
-  max-inline-size: 920px;
+  margin: 0 0 0.25rem;
+  min-inline-size: 0;
   color: var(--color-v2-text-text-muted);
   font-size: 0.78rem;
 }

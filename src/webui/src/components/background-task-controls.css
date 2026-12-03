@@ -1,5 +1,6 @@
 .er-background-capsule {
   display: flex;
+  min-inline-size: 0;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
@@ -9,6 +10,7 @@
 }
 .er-background-trigger {
   display: inline-flex;
+  min-inline-size: 0;
   max-inline-size: 100%;
   align-items: center;
   gap: 6px;
@@ -16,6 +18,9 @@
   border-radius: 999px;
   padding: 4px 10px;
   min-block-size: 32px;
+}
+.er-background-trigger > svg {
+  flex: none;
 }
 .er-background-panel {
   position: fixed;

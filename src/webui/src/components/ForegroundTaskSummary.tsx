@@ -17,26 +17,16 @@ function taskLabel(name: string) {
 export const ForegroundTaskSummary = memo(function ForegroundTaskSummary({
   tools,
   since,
-  streaming,
-  hasRunningBackground,
 }: {
   tools: readonly ToolView[];
   since: number;
-  streaming: boolean;
-  hasRunningBackground: boolean;
 }) {
   const { t } = useI18n();
   const { preferences } = usePreferences();
   const detail = useMemo(() => getTimelineDetail(preferences), [preferences]);
   const failure = tools.findLast((tool) => tool.order > since && (tool.error || tool.interrupted));
   const step = tools.findLast((tool) => tool.order > since && tool.running && !tool.done);
-  if (!step && !failure) {
-    return streaming && !hasRunningBackground ? (
-      <p className="er-foreground-task">
-        {t("research.current")}: {t("transcript.researchAssistant")} · {t("transcript.running")}
-      </p>
-    ) : null;
-  }
+  if (!step && !failure) return null;
   return (
     <fieldset className="er-foreground-task" aria-label={t("research.current")}>
       {step ? <TaskDetail key={step.key} tool={step} hidden={presentationConcealsContent(step, detail)} /> : null}

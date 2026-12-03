@@ -375,7 +375,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
   return (
     <form
       data-chat-composer
-      className="relative mx-auto flex w-full max-w-[920px] flex-col rounded-xl border border-v2-grey-200 bg-v2-background-bg-deep p-2 shadow-[0_4px_20px_-12px_rgba(15,23,42,0.2)] transition-colors focus-within:border-v2-grey-400"
+      className="relative flex w-full min-w-0 flex-col rounded-xl border border-v2-grey-200 bg-v2-background-bg-deep p-2 shadow-[0_4px_20px_-12px_rgba(15,23,42,0.2)] transition-colors focus-within:border-v2-grey-400"
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setDismissed(true);
       }}

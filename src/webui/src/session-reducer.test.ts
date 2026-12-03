@@ -1539,22 +1539,27 @@ describe("session reducer", () => {
     expect(state.messages[0]!.text).toBe("");
   });
 
-  it("keeps the text-only placeholder through text start and replaces it with the first delta", () => {
-    let state = reduceSessionEvent(emptyState, assistantEvent("message_start", ""));
-    const key = state.messages[0]!.key;
-    expect(state.messages[0]!.text).toBe("...");
+  it.each(["message start", "missing start after reconnect"])(
+    "preserves real leading punctuation through %s",
+    (start) => {
+      let state = reduceSessionEvent(emptyState, { type: "agent_start" } as AgentSessionEvent);
+      if (start === "message start") state = reduceSessionEvent(state, assistantEvent("message_start", ""));
 
-    state = reduceSessionEvent(state, {
-      type: "message_update",
-      assistantMessageEvent: { type: "text_start", contentIndex: 0 },
-    } as never);
-    expect(state.messages).toHaveLength(1);
-    expect(state.messages[0]).toMatchObject({ key, text: "...", streaming: true, isThinking: false });
+      state = reduceSessionEvent(state, {
+        type: "message_update",
+        assistantMessageEvent: { type: "text_start", contentIndex: 0 },
+      } as never);
+      const key = state.activeMessageKey;
+      expect(state.messages).toHaveLength(1);
+      expect(state.messages[0]).toMatchObject({ key, text: "", streaming: true, isThinking: false });
 
-    state = reduceSessionEvent(state, assistantEvent("message_update", "answer"));
-    expect(state.messages).toHaveLength(1);
-    expect(state.messages[0]).toMatchObject({ key, text: "answer", streaming: true, isThinking: false });
-  });
+      state = reduceSessionEvent(state, assistantEvent("message_update", "..."));
+      expect(state.messages[0]?.text).toBe("...");
+      state = reduceSessionEvent(state, assistantEvent("message_update", " still here"));
+      expect(state.messages).toHaveLength(1);
+      expect(state.messages[0]).toMatchObject({ key, text: "... still here", streaming: true, isThinking: false });
+    },
+  );
 
   it("ignores empty text deltas without ending active thinking", () => {
     let state = reduceSessionEvent(emptyState, assistantEvent("message_start", ""));

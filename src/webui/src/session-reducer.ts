@@ -1423,7 +1423,7 @@ export function reduceSessionEvent(
         key,
         ...(identity !== undefined ? { identity } : {}),
         role,
-        text: text || (errorMessage ? "" : "..."),
+        text,
         timestamp: timestampFor(message),
         isThinking: false,
         streaming: role === "assistant",
@@ -1462,7 +1462,7 @@ export function reduceSessionEvent(
             {
               key,
               role: "assistant",
-              text: "...",
+              text: "",
               isThinking: false,
               streaming: true,
               error: false,
@@ -1506,27 +1506,24 @@ export function reduceSessionEvent(
         update.kind === "text"
           ? {
               ...target,
-              text: target.text === "..." ? update.delta : target.text + update.delta,
+              text: target.text + update.delta,
               isThinking: false,
               streaming: true,
             }
           : update.kind === "text-start"
             ? {
                 ...target,
-                text: target.text,
                 isThinking: false,
                 streaming: true,
               }
             : update.kind === "thinking-start"
               ? {
                   ...target,
-                  text: target.text === "..." ? "" : target.text,
                   isThinking: true,
                   streaming: true,
                 }
               : {
                   ...target,
-                  text: target.text === "..." ? "" : target.text,
                   reasoning: update.complete ? update.delta : (target.reasoning ?? "") + update.delta,
                   isThinking: !update.complete,
                   streaming: true,
