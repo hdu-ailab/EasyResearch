@@ -2655,7 +2655,7 @@ describe("WorkPage", () => {
 
     await expectBashState("running");
     expect(screen.getByRole("status", { name: "Working" })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Stop", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Stop" }));
     await waitFor(() => expect(screen.queryByRole("status", { name: "Working" })).toBeNull());
   });
 
