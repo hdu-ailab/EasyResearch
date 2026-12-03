@@ -110,7 +110,9 @@ async function fixture(options: Partial<Parameters<typeof startWindowsUpdateJob>
   child.stdin.on("data", (chunk: Buffer) => { input += decoder.write(chunk); });
   configureInput?.(child.stdin, () => input);
   vi.mocked(spawn).mockReturnValue(child as never);
-  const job = await startWindowsUpdateJob("C:\\node.exe", ["private-argument"], { env: { SECRET: "private-value" }, cleanupTimeoutMs: 200, ...options });
+  // Success cases use real filesystem I/O plus explicit pending-phase waits.
+  // Only deadline cases should race those operations; they supply their own short budget.
+  const job = await startWindowsUpdateJob("C:\\node.exe", ["private-argument"], { env: { SECRET: "private-value" }, cleanupTimeoutMs: 5000, ...options });
   jobs.push(job);
   await expect.poll(() => input.split("\n").length >= 3).toBe(true);
   const request = JSON.parse(input.split("\n")[1]!);
