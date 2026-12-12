@@ -7,7 +7,7 @@ import { importPi } from "../runtime/pi-import";
 import { ExecutionClaims, EXECUTION_CLAIM_TYPE } from "./execution-claims";
 import { installExecutionClaimBoundary } from "./execution-boundary";
 
-async function fixture() {
+async function fixture(defaultStorage = false) {
   const root = mkdtempSync(join(tmpdir(), "execution-boundary-"));
   const agentDir = join(root, "agent");
   const sessionDir = join(root, "sessions");
@@ -24,7 +24,7 @@ async function fixture() {
   runtime.registerNativeProvider(provider.provider);
   const settings = pi.SettingsManager.create(root, agentDir);
   settings.setProjectTrusted(true); settings.setCompactionEnabled(false); settings.setRetryEnabled(false);
-  const manager = pi.SessionManager.create(root, sessionDir);
+  const manager = pi.SessionManager.create(root, defaultStorage ? undefined : sessionDir);
   const loader = new pi.DefaultResourceLoader({ cwd: root, agentDir, settingsManager: settings,
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true });
   await loader.reload();
@@ -58,8 +58,8 @@ describe("fail-closed native execution claim boundary", () => {
       expect(f.requests()).toBe(0);
     } finally { boundary.dispose(); await f.close(); }
   });
-  it("durably admits a custom-first run without synthesizing human or assistant input, and survives reload", async () => {
-    const f = await fixture();
+  it.each([true, false])("durably admits a custom-first run and survives reload (default storage: %s)", async (defaultStorage) => {
+    const f = await fixture(defaultStorage);
     const boundary = installExecutionClaimBoundary(f.session, f.claims);
     try {
       const pi = await importPi();

@@ -44,6 +44,17 @@ function options(platform: NodeJS.Platform = "linux") {
 }
 
 describe("discoverAgents (Markdown layers)", () => {
+  it.each(["tools: read", "skills: [paper-search, 2]", "subagents: search", "subagents:", "enable: 'false'"])(
+    "diagnoses %s instead of defaulting to broader access", async (field) => {
+      writeAgent(bundledDir, "search", ["tools: [read]", "subagents: []"]);
+      writeAgent(agentDir, "search", [field]);
+      writeAgent(agentDir, "custom", [field]);
+      const catalog = await loadAgentCatalog(options());
+      expect(catalog.diagnostics.map(item => item.agent)).toEqual(["search", "custom"]);
+      expect(catalog.definitions).toMatchObject([{ name: "search", source: "bundled", tools: ["read"], subagents: [] }]);
+    },
+  );
+
   it("uses bundled agents when the global agents directory is absent", async () => {
     writeAgent(bundledDir, "research-assistant", ["enable: true", "tools: [read, bash]", "skills: [workflow]"]);
     const { agents } = await discoverAgents(options());

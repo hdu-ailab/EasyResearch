@@ -209,6 +209,20 @@ describe("operation-local session history migration", () => {
     expect(await deleteSessionHistories([target], { store, sessionsDir })).toEqual([child.id, target.id]);
   });
 
+  it("preserves the original child marker across a continuation in a different role", async () => {
+    const { root, child, oldPath } = pair();
+    const next = { ...agent, name: "experiment" };
+    const coordinator = new SubagentCoordinator(root.manager);
+    const task = coordinator.reserveDispatch({ ownerSessionId: root.id, toolCallId: randomUUID(),
+      requested: next.name, description: "continue", sessionID: child.id, catalog: { all: [next], available: [next] } });
+    coordinator.recordMaterialized(task, { childSessionId: child.id, sessionPath: oldPath });
+    coordinator.recordLaunchAcknowledged(task.launchId);
+    coordinator.recordTerminal({ launchId: task.launchId, status: "complete" });
+    const unrelated = history(nextCwd);
+    expect(await deleteSessionHistories([unrelated], { store, sessionsDir })).toEqual([unrelated.id]);
+    expect(await deleteSessionHistories([root], { store, sessionsDir })).toEqual([child.id, root.id]);
+  });
+
   it("uses complete earlier dispatch evidence for an interrupted continuation and an absent reservation", async () => {
     const { root, child, oldPath, reservation } = pair();
     const coordinator = new SubagentCoordinator(root.manager);

@@ -30,6 +30,18 @@ function deps(overrides: Partial<SessionRenameDeps> = {}): SessionRenameDeps {
 }
 
 describe("resolveRenameSessionService", () => {
+  it.each([" \neasyresearch:experiment", "  lazyresearch: notes"])("does not turn a root into a child via %s", async (name) => {
+    const setConnectedName = vi.fn(async () => {});
+    const appendSessionInfo = vi.fn();
+    for (const connected of [true, false]) {
+      const service = resolveRenameSessionService(deps({
+        isConnected: async () => connected, setConnectedName, openSessionManager: async () => ({ appendSessionInfo }),
+      }));
+      await expect(service.rename("s1", name)).rejects.toMatchObject({ status: 400 });
+    }
+    expect(setConnectedName).not.toHaveBeenCalled();
+    expect(appendSessionInfo).not.toHaveBeenCalled();
+  });
   it("revalidates a stale historical target inside lifecycle admission before persistent open", async () => {
     let admitted = false;
     const openSessionManager = vi.fn(async () => ({ appendSessionInfo: vi.fn() }));

@@ -55,6 +55,45 @@ it("restores subscriptions after pagehide/pageshow without recreating view state
   expect(f.output.filter((item) => item.type === "subscribe")).toHaveLength(2);
 });
 
+it("keeps all listeners on one page channel after worker capacity, ignoring late port messages", async () => {
+  const f = fixture();
+  let source!: { onmessage: ((event: MessageEvent) => void) | null; close: () => void };
+  const close = vi.fn();
+  vi.stubGlobal(
+    "EventSource",
+    class {
+      onmessage = null;
+      close = close;
+      constructor() {
+        source = this;
+      }
+    },
+  );
+  const fetch = vi.fn(async (_url: string, _options: RequestInit) => Response.json({ applied: true }));
+  vi.stubGlobal("fetch", fetch);
+  const onEvent = vi.fn();
+  cleanup.push(subscribeSharedEvents("/api/config/events", { onEvent, onError() {} }));
+  cleanup.push(subscribeSharedEvents("/api/sessions/s/events", { onEvent, onError() {} }));
+  f.send({ type: "ready" });
+  f.send({ type: "capacity" });
+  f.send({ type: "disconnected" });
+  expect(f.Worker).toHaveBeenCalledOnce();
+  expect(f.port.close).toHaveBeenCalledOnce();
+  const frame = (data: object) =>
+    source.onmessage?.({ data: JSON.stringify({ ...data, bootId: "boot" }) } as MessageEvent);
+  frame({ type: "connected", id: "page" });
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+  const { subscriptions } = JSON.parse(fetch.mock.calls[0]![1].body as string);
+  expect(subscriptions.map((sub: { path: string }) => sub.path)).toEqual([
+    "/api/config/events",
+    "/api/sessions/s/events",
+  ]);
+  frame({ type: "event", id: subscriptions[1].id, event: "fresh" });
+  expect(onEvent).toHaveBeenCalledWith("fresh");
+  for (const release of cleanup.splice(0)) release();
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it("falls back to one page channel when SharedWorker construction fails", () => {
   vi.stubGlobal(
     "SharedWorker",

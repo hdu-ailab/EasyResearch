@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "v
 import type { Message } from "@earendil-works/pi-ai";
 import { importPi } from "../runtime/pi-import";
 import { AGENT_ALIAS_ENTRY } from "../subagent/agent-alias";
+import { SubagentCoordinator } from "../subagent/coordinator";
+import type { AgentConfig } from "../subagent/agents";
 import { SUBAGENT_JOB_ENTRY, type SubagentJobJournalRecord } from "../subagent/job-journal";
 import { SUBAGENT_SESSION_LINK_ENTRY } from "../subagent/session-links";
 import { projectSessionTimeline } from "./session-timeline";
@@ -228,6 +230,39 @@ describe("SubagentSessionService", () => {
       finishedAt: "2026-08-19T00:00:02.000Z",
     });
   }
+
+  it("keeps an empty completed period empty after subsequent replies on the same child", async () => {
+    const parent = createSession();
+    const child = createSession();
+    appendParentMessage(parent);
+    child.appendMessage(user("start"));
+    const coordinator = new SubagentCoordinator(parent);
+    const agent = { name: "search", enabled: true } as AgentConfig;
+    for (const [index, text] of ["first", undefined, "last"].entries()) {
+      const task = coordinator.reserveDispatch({
+        ownerSessionId: parent.getSessionId(), requested: agent.name, toolCallId: `step-${index}`, description: "check",
+        catalog: { all: [agent], available: [agent] }, sessionID: index ? child.getSessionId() : undefined,
+      });
+      coordinator.recordMaterialized(task, { childSessionId: child.getSessionId(), sessionPath: child.getSessionFile()! });
+      coordinator.recordBackgroundAdmission(task.launchId, {
+        cwd: child.getCwd(), callerAgent: "research-assistant", description: "check", model: "fixture/local", thinking: "off",
+      });
+      coordinator.recordLaunchAcknowledged(task.launchId);
+      coordinator.recordInputAdmission(task.launchId, `admitted-${index}`);
+      if (index) {
+        const pending = await service().summaries(parent.getSessionId());
+        expect(pending.at(-1)?.latestMessage).toBeUndefined();
+        child.appendCustomMessageEntry("easyresearch:subagent_input", "next", false, {
+          ownerSessionID: child.getSessionId(), inputID: `subagent-input:admitted-${index}`,
+        });
+      }
+      child.appendMessage(text ? assistant(text) : assistant());
+      expect((await service().summaries(parent.getSessionId())).at(-1)?.latestMessage).toBe(text);
+      coordinator.commitBackgroundReport(task.launchId, { state: "completed", text, outstanding: [] });
+    }
+    const periods = await service().summaries(parent.getSessionId());
+    expect(periods.map(period => period.latestMessage)).toEqual(["first", undefined, "last"]);
+  });
 
   it("returns no summaries while a newly active parent is not yet in the persistent session listing", async () => {
     await expect(service(async () => []).summaries("new-parent-uuid")).resolves.toEqual([]);

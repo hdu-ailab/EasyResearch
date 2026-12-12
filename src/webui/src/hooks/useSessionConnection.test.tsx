@@ -344,11 +344,11 @@ describe("useSessionConnection", () => {
     );
     const cancelFrame = vi.fn();
     vi.stubGlobal("cancelAnimationFrame", cancelFrame);
-    const pending = deferred<void>();
+    const pending = deferred<undefined>();
     vi.mocked(api.sendPrompt).mockReturnValueOnce(pending.promise);
     const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
     await waitFor(() => expect(result.current.status).toBe("ready"));
-    let sending!: Promise<void>;
+    let sending!: ReturnType<typeof result.current.send>;
     act(() => {
       sending = result.current.send("work");
     });
@@ -385,7 +385,7 @@ describe("useSessionConnection", () => {
     await waitFor(() => expect(result.current.sessionPath).not.toBeNull());
     emit({ type: "session_deactivated", sessionId: "s1" });
     expect(vi.mocked(api.connectSessionEvents).mock.results[0]!.value).not.toHaveBeenCalled();
-    let sending!: Promise<void>;
+    let sending!: ReturnType<typeof result.current.send>;
     act(() => {
       sending = result.current.send("continue");
     });
@@ -407,14 +407,14 @@ describe("useSessionConnection", () => {
   });
 
   it("ignores late steer and abort failures after deletion", async () => {
-    const steer = deferred<void>();
+    const steer = deferred<undefined>();
     const abort = deferred<void>();
     vi.mocked(api.sendPrompt).mockReturnValueOnce(steer.promise);
     vi.mocked(api.abortSession).mockReturnValueOnce(abort.promise);
     const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
     await waitFor(() => expect(result.current.status).toBe("ready"));
     emit({ type: "agent_start" });
-    let sending!: Promise<void>;
+    let sending!: ReturnType<typeof result.current.send>;
     let aborting!: Promise<void>;
     act(() => {
       sending = result.current.send("steer");
@@ -437,7 +437,7 @@ describe("useSessionConnection", () => {
     vi.mocked(api.openSession).mockReturnValueOnce(pendingOpen.promise);
     const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
     await waitFor(() => expect(result.current.sessionPath).not.toBeNull());
-    let sending!: Promise<void>;
+    let sending!: ReturnType<typeof result.current.send>;
     act(() => {
       sending = result.current.send("continue");
     });
@@ -463,7 +463,7 @@ describe("useSessionConnection", () => {
       await waitFor(() => expect(result.current.sessionPath).not.toBeNull());
       emit({ type: "session_deactivated", sessionId: "s1" });
       const oldStream = handlers[0]!;
-      let sending!: Promise<void>;
+      let sending!: ReturnType<typeof result.current.send>;
       act(() => {
         sending = result.current.send("continue");
       });
@@ -691,7 +691,7 @@ describe("useSessionConnection", () => {
 
   it("survives StrictMode effect replay and continues hydrating, receiving events, and sending", async () => {
     const delayedSnapshot = deferred<SessionSnapshotDto>();
-    const delayedSend = deferred<void>();
+    const delayedSend = deferred<undefined>();
     vi.mocked(api.getSnapshot)
       .mockReset()
       .mockImplementation(() => delayedSnapshot.promise);
@@ -709,11 +709,11 @@ describe("useSessionConnection", () => {
       type: "message_update",
       assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "after replay" },
     });
-    let sending!: Promise<void>;
+    let sending!: ReturnType<typeof result.current.send>;
     act(() => {
       sending = result.current.send("continue");
     });
-    delayedSend.resolve();
+    delayedSend.resolve(undefined);
     await act(async () => sending);
 
     await waitFor(() => expect(result.current.view.messages.at(-1)?.text).toBe("after replay"));
@@ -777,7 +777,7 @@ describe("useSessionConnection", () => {
   });
 
   it("starts a normal root prompt while only descendants keep aggregate status running", async () => {
-    const pendingPrompt = deferred<void>();
+    const pendingPrompt = deferred<undefined>();
     vi.mocked(api.sendPrompt).mockReturnValueOnce(pendingPrompt.promise);
     vi.mocked(api.getSnapshot).mockResolvedValueOnce({
       ...initialSnapshot,
@@ -787,7 +787,7 @@ describe("useSessionConnection", () => {
     await waitFor(() => expect(result.current.status).toBe("running"));
     expect(result.current.view.isStreaming).toBe(false);
 
-    let sending!: Promise<void>;
+    let sending!: ReturnType<typeof result.current.send>;
     act(() => {
       sending = result.current.send("new root turn");
     });
@@ -797,7 +797,7 @@ describe("useSessionConnection", () => {
     emit({ type: "session_activity_changed", status: "ready", isStreaming: false });
     expect(result.current.accepting).toBe(true);
     expect(result.current.pendingOutput).toBe(true);
-    pendingPrompt.resolve();
+    pendingPrompt.resolve(undefined);
     await act(async () => sending);
   });
 
@@ -877,12 +877,12 @@ describe("useSessionConnection", () => {
   });
 
   it("treats agent settlement as terminal while a prompt request is still pending", async () => {
-    const pendingPrompt = deferred<void>();
+    const pendingPrompt = deferred<undefined>();
     vi.mocked(api.sendPrompt).mockReturnValueOnce(pendingPrompt.promise);
     const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
     await waitFor(() => expect(result.current.status).toBe("ready"));
 
-    let sending!: Promise<void>;
+    let sending!: ReturnType<typeof result.current.send>;
     act(() => {
       sending = result.current.send("continue");
     });
@@ -904,12 +904,92 @@ describe("useSessionConnection", () => {
     expect(result.current.view.activeMessageKey).toBeUndefined();
     expect(result.current.view.messages.at(-1)).toMatchObject({ streaming: false, isThinking: false });
 
-    pendingPrompt.resolve();
+    pendingPrompt.resolve(undefined);
     await act(async () => sending);
     expect(result.current.status).toBe("ready");
     expect(result.current.accepting).toBe(false);
     expect(result.current.pendingOutput).toBe(false);
     expect(result.current.view.isStreaming).toBe(false);
+  });
+
+  it.each(["session_deactivated", "agent_settled"])(
+    "returns a late refusal to the sending draft after %s without disturbing a newer prompt",
+    async (type) => {
+      const response = deferred<undefined>();
+      vi.mocked(api.sendPrompt).mockReturnValueOnce(response.promise).mockResolvedValueOnce(undefined);
+      const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
+      await waitFor(() => expect(result.current.status).toBe("ready"));
+      let sending!: ReturnType<typeof result.current.send>;
+      act(() => {
+        sending = result.current.send("first draft");
+      });
+      emit({ type, sessionId: "s1" });
+      await act(async () => result.current.send("second draft"));
+      response.reject(new api.ApiError(409, { error: "not admitted" }));
+      await expect(sending).resolves.toBe("rejected");
+      expect(result.current.pendingOutput).toBe(true);
+      expect(result.current.notice).toBeNull();
+      expect(api.openSession).not.toHaveBeenCalled();
+      expect(api.sendPrompt).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["stop", "delete"])("does not restore a late refusal after explicit %s", async (terminal) => {
+    const response = deferred<undefined>();
+    vi.mocked(api.sendPrompt).mockReturnValueOnce(response.promise);
+    const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    let sending!: ReturnType<typeof result.current.send>;
+    act(() => {
+      sending = result.current.send("first draft");
+    });
+    emit({ type: "session_deactivated", sessionId: "s1" });
+    if (terminal === "stop") await act(async () => result.current.abort());
+    else emit({ type: "session_deleted", sessionId: "s1" });
+    response.reject(new api.ApiError(409, { error: "not admitted" }));
+    await expect(sending).resolves.toBeUndefined();
+  });
+
+  it("clears pending feedback for handled commands only, without waiting for an agent run", async () => {
+    vi.mocked(api.sendPrompt).mockResolvedValueOnce({ handled: true });
+    const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    await act(async () => result.current.send("/local"));
+    expect(result.current.accepting).toBe(false);
+    expect(result.current.pendingOutput).toBe(false);
+    await act(async () => result.current.send("/template"));
+    expect(result.current.pendingOutput).toBe(true);
+  });
+
+  it("cannot settle a newer prompt with a delayed handled response", async () => {
+    const local = deferred<{ handled: true }>();
+    vi.mocked(api.sendPrompt).mockReturnValueOnce(local.promise);
+    const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    let first!: ReturnType<typeof result.current.send>;
+    act(() => {
+      first = result.current.send("/local");
+    });
+    await act(async () => result.current.send("new prompt"));
+    local.resolve({ handled: true });
+    await act(async () => first);
+    expect(result.current.pendingOutput).toBe(true);
+  });
+
+  it("clears pending feedback for a handled command after reopening its session", async () => {
+    vi.mocked(api.sendPrompt).mockRejectedValueOnce(unknownSession()).mockResolvedValueOnce({ handled: true });
+    vi.mocked(api.openSession).mockResolvedValueOnce(reopenedSession("s1"));
+    const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
+    await waitFor(() => expect(result.current.sessionPath).not.toBeNull());
+    let sending!: ReturnType<typeof result.current.send>;
+    act(() => {
+      sending = result.current.send("/local");
+    });
+    await waitFor(() => expect(handlers).toHaveLength(2));
+    emit({ ...initialSnapshot, type: "snapshot" });
+    await act(async () => sending);
+    expect(result.current.pendingOutput).toBe(false);
+    expect(result.current.notice).toBeNull();
   });
 
   it("clears pending ownership and reports a send failure", async () => {
@@ -938,7 +1018,7 @@ describe("useSessionConnection", () => {
     const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
     await waitFor(() => expect(result.current.sessionPath).not.toBeNull());
 
-    let sending!: Promise<void>;
+    let sending!: ReturnType<typeof result.current.send>;
     act(() => {
       sending = result.current.send("continue");
     });
@@ -971,7 +1051,7 @@ describe("useSessionConnection", () => {
     const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
     await waitFor(() => expect(result.current.sessionPath).not.toBeNull());
 
-    let sending!: Promise<void>;
+    let sending!: ReturnType<typeof result.current.send>;
     act(() => {
       sending = result.current.send("continue");
     });
@@ -1020,7 +1100,7 @@ describe("useSessionConnection", () => {
     });
     await waitFor(() => expect(result.current.sessionPath).not.toBeNull());
 
-    let sending!: Promise<void>;
+    let sending!: ReturnType<typeof result.current.send>;
     act(() => {
       sending = result.current.send("continue");
     });
@@ -1272,7 +1352,7 @@ describe("useSessionConnection", () => {
     ["typed stream error", { type: "error", error: "stream failed" }, "error"],
     ["session deactivation", { type: "session_deactivated" }, "stopped"],
   ] as const)("clears all local run ownership on %s", async (_name, terminalEvent, expectedStatus) => {
-    const pendingPrompt = deferred<void>();
+    const pendingPrompt = deferred<undefined>();
     vi.mocked(api.sendPrompt).mockReturnValueOnce(pendingPrompt.promise);
     const { result } = renderHook(() => useSessionConnection({ initialSessionId: "s1", cwd: "/paper" }));
     await waitFor(() => expect(result.current.status).toBe("ready"));
@@ -1297,7 +1377,7 @@ describe("useSessionConnection", () => {
       assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: " stale" },
     });
     expect(result.current.view.messages.at(-1)?.text).not.toContain("stale");
-    pendingPrompt.resolve();
+    pendingPrompt.resolve(undefined);
   });
 
   it("navigateTree calls the API and refreshes the snapshot view", async () => {

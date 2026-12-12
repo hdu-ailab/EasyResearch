@@ -1,10 +1,18 @@
 import { UnknownSessionError } from "./active-sessions";
 import type { SessionSummaryDto } from "./contracts";
 import { SessionHistoryConflictError, type SessionHistoryTarget } from "./session-deletion";
+import { isSubagentSessionName } from "../subagent/session-links";
+import { ConfigServiceError } from "./config-files";
+
+export function rootSessionName(name: string): string {
+  const normalized = name.replace(/[\r\n]+/g, " ").trim();
+  if (isSubagentSessionName(normalized)) throw new ConfigServiceError(400, "This session name prefix is reserved for subagents.");
+  return normalized;
+}
 
 export interface SessionRenameDeps {
   isConnected: (sessionId: string) => Promise<boolean>;
-  setConnectedName: (sessionId: string, name: string) => Promise<void>;
+  setConnectedName: (sessionId: string, name: string) => Promise<unknown>;
   listAll: () => Promise<SessionSummaryDto[]>;
   withHistoryMutation: <T>(target: SessionHistoryTarget, run: () => Promise<T>) => Promise<T>;
   validateHistory: (target: SessionHistoryTarget) => void;
@@ -21,6 +29,7 @@ export interface SessionRenameDeps {
 export function resolveRenameSessionService(deps: SessionRenameDeps) {
   return {
     async rename(sessionId: string, name: string): Promise<void> {
+      name = rootSessionName(name);
       if (await deps.isConnected(sessionId)) {
         await deps.setConnectedName(sessionId, name);
         return;

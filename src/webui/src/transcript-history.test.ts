@@ -4,6 +4,90 @@ import { fromSnapshot, reduceSessionEvent } from "./session-reducer";
 import { prependTranscriptPage, shouldAdjustTranscriptRow } from "./transcript-history";
 
 describe("older history publication", () => {
+  it("replaces a running placeholder with its exact older launch, keeping the other invocation separate", () => {
+    const subagents = ["one", "two"].map((id) => ({
+      ownerSessionId: "s",
+      toolCallId: "reused",
+      launchId: id,
+      childSessionId: `child-${id}`,
+      agentId: `search_${id}`,
+      agent: "search",
+      status: "working" as const,
+    }));
+    const state = fromSnapshot({
+      session: { id: "s", cwd: "/p", status: "running", isStreaming: false },
+      runtimeConfigurationGeneration: 1,
+      subagents,
+      timeline: [],
+    });
+    const next = prependTranscriptPage(
+      state,
+      {
+        timeline: [
+          {
+            kind: "message",
+            entryId: "call-one",
+            message: {
+              role: "assistant",
+              content: [{ type: "toolCall", id: "reused", name: "subagent", arguments: {} }],
+            } as never,
+          },
+          {
+            kind: "message",
+            entryId: "result-one",
+            message: {
+              role: "toolResult",
+              toolName: "subagent",
+              toolCallId: "reused",
+              content: [],
+              details: { mode: "single", background: true, job: subagents[0] },
+            } as never,
+          },
+        ],
+      },
+      "s",
+    );
+    expect(next.tools).toMatchObject([
+      { callEntryId: "call-one", resultEntryId: "result-one", sessionId: "child-one", running: true },
+      { sessionId: "child-two", running: true },
+    ]);
+    expect(next.tools[0]?.key).toBe(state.tools[0]?.key);
+  });
+
+  it("joins only a split invocation across pages when provider IDs repeat", () => {
+    const call = (id: string) => ({
+      kind: "message" as const,
+      entryId: `call-${id}`,
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "repeat", name: "read", arguments: { path: `${id}.md` } }],
+      } as never,
+    });
+    const result = (id: string) => ({
+      kind: "message" as const,
+      entryId: `result-${id}`,
+      message: { role: "toolResult", toolCallId: "repeat", toolName: "read", content: id } as never,
+    });
+    const recent = fromSnapshot({
+      session: { id: "s", cwd: "/p", status: "ready", isStreaming: false },
+      runtimeConfigurationGeneration: 1,
+      subagents: [],
+      timeline: [result("b"), call("c"), result("c")],
+    });
+    const page = { timeline: [call("a"), result("a"), call("b")] };
+    const joined = prependTranscriptPage(recent, page, "s");
+    const replay = prependTranscriptPage(joined, page, "s");
+    for (const state of [joined, replay]) {
+      expect(state.tools.map((tool) => [tool.args, tool.output])).toEqual([
+        ["a.md", "a"],
+        ["b.md", "b"],
+        ["c.md", "c"],
+      ]);
+      expect(new Set(state.tools.map((tool) => tool.key)).size).toBe(3);
+      expect(state.tools.at(-1)?.key).toBe(recent.tools.at(-1)?.key);
+    }
+  });
+
   it("compensates a prepended estimate shrinking above the original row, including the header inset", () => {
     const geometry = {
       introduced: true,

@@ -1,10 +1,8 @@
 import { lstatSync, opendirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { readAgentAliases } from "../subagent/agent-alias";
-import { readSubagentJournal } from "../subagent/job-journal";
-import { isSubagentSessionName, readSubagentSessionLinks } from "../subagent/session-links";
+import { isSubagentSessionName } from "../subagent/session-links";
 import type { SubagentSessionStore } from "./subagent-sessions";
-import { prepareHistoryMigration } from "./session-history-migration";
+import { historyDispatches, prepareHistoryMigration } from "./session-history-migration";
 
 export interface SessionHistoryTarget {
   id: string;
@@ -20,6 +18,7 @@ export interface DeleteSessionHistoryOptions {
   /** Workspace deletion can retain a child shared with another workspace. */
   preserveSharedChildren?: boolean;
   onRemoved?: (id: string) => void;
+  onDeleted?: (ids: readonly string[]) => void;
 }
 
 export class SessionHistoryConflictError extends Error {
@@ -197,11 +196,7 @@ export async function prepareSessionDeletion(
     const manager = readers.get(history.id) ?? inspect({ ...history, path: history.path }, true);
     if (!manager) continue;
     remember(history.id, manager.getCwd(), history.path);
-    const entries = manager.getEntries();
-    const jobs = readSubagentJournal(entries).jobs;
-    const aliases = readAgentAliases(entries);
-    const aliasesById = new Map(aliases.map((alias) => [alias.id, alias]));
-    const links = readSubagentSessionLinks(entries);
+    const { jobs, aliases, links, initialRole } = historyDispatches(manager.getEntries(), conflict);
     const mapped = (id: string, agent: string, path?: string, owner?: string, launchId?: string) => {
       // Forks supply references, not a cwd for children that may never have existed.
       const cwd = parentPaths.has(history.id) ? undefined
@@ -214,24 +209,15 @@ export async function prepareSessionDeletion(
     };
     // Display state is not ownership: created and suppressed launches count too.
     for (const job of jobs.values()) {
-      const alias = aliasesById.get(job.agentId);
-      if (alias && job.childSessionId && (
-        alias.sessionId !== job.childSessionId || alias.sessionPath !== job.sessionPath || alias.agent !== job.agent
-      )) conflict("Session alias contradicts its journaled identity.");
-      if (job.childSessionId && job.sessionPath) mapped(job.childSessionId, job.agent, job.sessionPath, job.ownerSessionId, job.launchId);
+      if (job.childSessionId && job.sessionPath) mapped(job.childSessionId, initialRole(job.agentId, job.agent), job.sessionPath, job.ownerSessionId, job.launchId);
     }
-    for (const alias of aliases) mapped(alias.sessionId, alias.agent, alias.sessionPath);
+    for (const alias of aliases.values()) mapped(alias.sessionId, initialRole(alias.id, alias.agent), alias.sessionPath);
     for (const link of links) {
       const job = link.launchId === undefined ? undefined : jobs.get(link.launchId);
-      const alias = link.agentId === undefined ? undefined : aliasesById.get(link.agentId);
-      if (job && (
-        job.childSessionId !== link.childSessionId || job.agent !== link.agent || job.toolCallId !== link.toolCallId
-        || job.ownerSessionId !== (link.ownerSessionId ?? history.id)
-        || link.agentId !== undefined && job.agentId !== link.agentId
-      ) || alias && (alias.sessionId !== link.childSessionId || alias.agent !== link.agent)) {
-        conflict("Session link contradicts its journaled or aliased identity.");
+      if (job && job.ownerSessionId !== (link.ownerSessionId ?? history.id)) {
+        conflict("Session link contradicts its journaled owner.");
       }
-      mapped(link.childSessionId, link.agent, histories.get(link.childSessionId)?.path, link.ownerSessionId, link.launchId);
+      mapped(link.childSessionId, initialRole(link.agentId ?? job?.agentId, link.agent), histories.get(link.childSessionId)?.path, link.ownerSessionId, link.launchId);
     }
   }
 
@@ -375,12 +361,14 @@ export async function prepareSessionDeletion(
       // Recheck the complete removal set before the first irreversible operation.
       for (const id of selected) validateRemoval(id);
       const removed: string[] = [...absent];
+      const unlinked: string[] = [];
       for (const id of selected) {
         const history = histories.get(id)!;
         migration.revalidate();
         if (history.path && validateRemoval(id)) {
           try {
             removeFile(history.path);
+            unlinked.push(id);
           } catch (error) {
             if (roots.has(id) || !isMissing(error)) throw error;
           }
@@ -388,6 +376,8 @@ export async function prepareSessionDeletion(
         removed.push(id);
         options.onRemoved?.(id);
       }
+      // Missing mappings confer no authority to remove auxiliary files.
+      options.onDeleted?.(unlinked);
       return removed;
     },
   };

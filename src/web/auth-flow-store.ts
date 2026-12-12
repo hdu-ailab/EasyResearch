@@ -12,7 +12,7 @@ export interface AuthFlowRecord {
   abortController: AbortController;
   terminated: boolean;
   subscribers: Set<(event: AuthFlowEventDto) => void>;
-  externalSignal?: AbortSignal;
+  detachSignal?: () => void;
 }
 
 export interface AuthFlowStore {
@@ -47,6 +47,12 @@ export interface AuthFlowStore {
  */
 export function createAuthFlowStore(): AuthFlowStore {
   const flows = new Map<string, AuthFlowRecord>();
+  const replayTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const forget = (id: string) => {
+    clearTimeout(replayTimers.get(id));
+    replayTimers.delete(id);
+    flows.delete(id);
+  };
 
   const ensure = (flowId: string): AuthFlowRecord | undefined => flows.get(flowId);
 
@@ -61,11 +67,11 @@ export function createAuthFlowStore(): AuthFlowStore {
 
   return {
     create(flowId, signal) {
+      if (replayTimers.has(flowId)) forget(flowId);
       const abortController = new AbortController();
-      if (signal) {
-        if (signal.aborted) abortController.abort();
-        else signal.addEventListener("abort", () => abortController.abort(), { once: true });
-      }
+      const abort = () => abortController.abort();
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
       const rec: AuthFlowRecord = {
         flowId,
         bufferedNotifies: [],
@@ -76,7 +82,7 @@ export function createAuthFlowStore(): AuthFlowStore {
         abortController,
         terminated: false,
         subscribers: new Set(),
-        externalSignal: signal,
+        detachSignal: () => signal.removeEventListener("abort", abort),
       };
       flows.set(flowId, rec);
       return rec;
@@ -98,17 +104,12 @@ export function createAuthFlowStore(): AuthFlowStore {
       const rec = ensure(flowId);
       if (!rec || rec.terminated) return Promise.reject(new Error("flow terminated or unknown"));
       return new Promise<string>((resolve, reject) => {
-        rec.resolveRespond = resolve;
-        rec.rejectRespond = reject;
-        if (rec.abortController.signal.aborted) {
-          reject(new DOMException("aborted", "AbortError"));
-        } else {
-          rec.abortController.signal.addEventListener(
-            "abort",
-            () => reject(new DOMException("aborted", "AbortError")),
-            { once: true },
-          );
-        }
+        const signal = rec.abortController.signal;
+        const abort = () => this.rejectRespond(flowId, new DOMException("aborted", "AbortError"));
+        rec.resolveRespond = value => { signal.removeEventListener("abort", abort); resolve(value); };
+        rec.rejectRespond = error => { signal.removeEventListener("abort", abort); reject(error); };
+        if (signal.aborted) abort();
+        else signal.addEventListener("abort", abort, { once: true });
       });
     },
     resolveRespond(flowId, value) {
@@ -139,6 +140,7 @@ export function createAuthFlowStore(): AuthFlowStore {
     terminate(flowId, finalEvent) {
       const rec = ensure(flowId);
       if (!rec) return [finalEvent];
+      if (rec.terminalEvent) return [rec.terminalEvent];
       const ordered: AuthFlowEventDto[] = [];
       const hadLiveSubscriber = rec.subscribers.size > 0;
       if (!hadLiveSubscriber) {
@@ -148,6 +150,15 @@ export function createAuthFlowStore(): AuthFlowStore {
       ordered.push(finalEvent);
       rec.terminalEvent = finalEvent;
       rec.terminated = true;
+      rec.detachSignal?.();
+      delete rec.detachSignal;
+      this.rejectRespond(flowId, new Error("flow terminated"));
+      rec.pendingPrompt = null;
+      // Keep a bounded replay window for reconnecting SSE clients, never evict live flows.
+      const timer = setTimeout(() => forget(flowId), 10 * 60_000);
+      timer.unref?.();
+      replayTimers.set(flowId, timer);
+      if (replayTimers.size > 32) forget(replayTimers.keys().next().value!);
       broadcast(rec, finalEvent);
       rec.subscribers.clear();
       return ordered;

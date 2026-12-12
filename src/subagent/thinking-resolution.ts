@@ -1,6 +1,6 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
-  EXTENDED_THINKING_LEVELS,
+  supportedThinkingLevel,
   getSupportedThinkingLevels,
   isThinkingLevel,
   type ThinkingAwareModel,
@@ -20,10 +20,5 @@ export function resolveConfiguredThinking(
       ? inherited
       : DEFAULT_THINKING_LEVEL;
   if (!model) return requested;
-  const supported = new Set(getSupportedThinkingLevels(model));
-  for (let index = EXTENDED_THINKING_LEVELS.indexOf(requested); index >= 0; index -= 1) {
-    const candidate = EXTENDED_THINKING_LEVELS[index]!;
-    if (supported.has(candidate)) return candidate;
-  }
-  return "off";
+  return supportedThinkingLevel(requested, getSupportedThinkingLevels(model));
 }

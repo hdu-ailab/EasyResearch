@@ -9,6 +9,28 @@ const message = (entryId: string, text = entryId): TranscriptTimelineEntryDto =>
 });
 
 describe("bounded transcript history", () => {
+  it("keeps consecutive standalone usage with its visible anchor on one page", () => {
+    const entries = [
+      { type: "message", id: "old", message: { role: "user", content: "first", timestamp: 1 } },
+      { type: "custom", id: "hidden", customType: "metadata" },
+      ...["warm1", "warm2"].map(id => ({
+        type: "usage", id, kind: "cache_warm", timestamp: "2026-12-12T00:00:00Z", provider: "fixture", model: "test",
+        usage: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      })),
+      { type: "message", id: "new", message: { role: "user", content: "second", timestamp: 2 } },
+    ];
+    const source = { timeline: projectSessionTimeline(entries), inlineUsage: projectSessionUsage("s", entries, entries).inlineUsage };
+    const page = pageTranscript("s", source, undefined, { entries: 1 });
+    expect(page.inlineUsage).toEqual([]);
+    const older = pageTranscript("s", source, page.history!.cursor!, { entries: 1 });
+    expect(older.inlineUsage?.map(row => row.id)).toEqual(["warm1", "warm2"]);
+    const repeated = Array.from({ length: 500 }, (_, i) => ({ ...source.inlineUsage[0]!, id: `usage-${i}` }));
+    const bounded = pageTranscript("s", { timeline: [message("old")], inlineUsage: repeated }, undefined, { bytes: 4096 });
+    expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(4096);
+    expect(bounded.inlineUsage?.at(-1)?.id).toBe("usage-499");
+  });
+
   it("pages inline usage by its persisted entry rather than a reused render anchor", () => {
     const usage = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };

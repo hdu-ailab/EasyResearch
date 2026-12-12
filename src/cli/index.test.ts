@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -936,7 +936,30 @@ describe("compiled runtime preparation", () => {
     );
   });
 
-  it("fails explicitly when the compiled daemon copy cannot be prepared", () => {
+  it("repairs stale, truncated and non-executable daemon copies even with matching source metadata", async () => {
+    const source = join(root, "executable");
+    const bundledRoot = join(root, "bundled");
+    mkdirSync(join(bundledRoot, "pi"), { recursive: true });
+    writeFileSync(join(bundledRoot, "pi", "package.json"), "{}");
+    vi.stubEnv("EASYRESEARCH_BUNDLED_ROOT", bundledRoot);
+    vi.stubGlobal("process", { ...process, execPath: source });
+    try {
+      for (const bytes of ["first", "other"]) {
+        writeFileSync(source, bytes);
+        utimesSync(source, 1700000000, 1700000000);
+        expect(readFileSync(await cliModule.daemonBinaryPath(root), "utf8")).toBe(bytes);
+      }
+      const target = await cliModule.daemonBinaryPath(root);
+      writeFileSync(target, "");
+      expect(readFileSync(await cliModule.daemonBinaryPath(root), "utf8")).toBe("other");
+      if (process.platform !== "win32") {
+        chmodSync(target, 0o600);
+        expect(statSync(await cliModule.daemonBinaryPath(root)).mode & 0o100).not.toBe(0);
+      }
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
+  });
+
+  it("fails explicitly when the compiled daemon copy cannot be prepared", async () => {
     const previous = process.env.EASYRESEARCH_BUNDLED_ROOT;
     const bundledRoot = join(root, "bundled");
     mkdirSync(join(bundledRoot, "pi"), { recursive: true });
@@ -946,7 +969,7 @@ describe("compiled runtime preparation", () => {
     mkdirSync(target, { recursive: true });
 
     try {
-      expect(() => cliModule.daemonBinaryPath(root)).toThrow("Unable to prepare the daemon executable");
+      await expect(cliModule.daemonBinaryPath(root)).rejects.toThrow("Unable to prepare the daemon executable");
     } finally {
       if (previous === undefined) delete process.env.EASYRESEARCH_BUNDLED_ROOT;
       else process.env.EASYRESEARCH_BUNDLED_ROOT = previous;

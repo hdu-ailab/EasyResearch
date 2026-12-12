@@ -73,6 +73,8 @@ export function materializeNativeCustomInput(journal: NativeCustomInputJournal, 
     throw new Error("Custom input materialization found inconsistent native session identity.");
   }
   const bytes = [header, ...entries].map((entry) => `${JSON.stringify(entry)}\n`).join("");
+  // Pi may defer the cwd bucket itself until the first conversational write.
+  fs.mkdirSync(dirname(sessionFile), { recursive: true, mode: 0o700 });
   const staging = join(dirname(sessionFile), `.${basename(sessionFile)}.${randomUUID()}.tmp`);
   let fd: number | undefined;
   let owned: ReturnType<typeof fs.fstatSync> | undefined;

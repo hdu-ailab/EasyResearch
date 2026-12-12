@@ -1,5 +1,5 @@
 /** Node/Bun clamp delays above signed 32-bit to 1ms; keep long deadlines honest. */
-export function scheduleShellTimeout(milliseconds: number, callback: () => void): () => void {
+export function scheduleTimeout(milliseconds: number, callback: () => void): () => void {
   let timer: ReturnType<typeof setTimeout>;
   let cancelled = false;
   const arm = (remaining: number) => {

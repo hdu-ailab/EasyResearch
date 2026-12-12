@@ -1,12 +1,50 @@
 import { lstatSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { readAgentAliases } from "../subagent/agent-alias";
-import { readSubagentJournal } from "../subagent/job-journal";
+import { readSubagentJournal, type InternalSubagentJob } from "../subagent/job-journal";
 import { readSubagentSessionLinks } from "../subagent/session-links";
 import type { SessionHistoryTarget } from "./session-deletion";
 import type { SubagentSessionStore } from "./subagent-sessions";
 
 type Reader = ReturnType<SubagentSessionStore["open"]>;
+
+/** Aliases describe the latest dispatch; the child file retains its first role. */
+export function historyDispatches(entries: readonly unknown[], conflict: (message: string) => never) {
+  const jobs = readSubagentJournal(entries).jobs;
+  const aliases = new Map(readAgentAliases(entries).map(alias => [alias.id, alias]));
+  const links = readSubagentSessionLinks(entries);
+  const byLaunch = new Map(links.map(link => [link.launchId, link]));
+  const first = new Map<string, InternalSubagentJob>();
+  const linked = new Map<string, InternalSubagentJob>();
+  for (const job of jobs.values()) {
+    if (!job.childSessionId || !job.sessionPath) continue;
+    const original = first.get(job.agentId);
+    if (!original) first.set(job.agentId, job);
+    else if (original.childSessionId !== job.childSessionId || original.sessionPath !== job.sessionPath
+      || original.ownerSessionId !== job.ownerSessionId || (original.agent !== job.agent && !job.continuation)) {
+      conflict("Session continuation contradicts its original identity.");
+    }
+    if (byLaunch.has(job.launchId)) linked.set(job.agentId, job);
+  }
+  for (const [id, alias] of aliases) {
+    const original = first.get(id);
+    if (original && (alias.sessionId !== original.childSessionId || alias.sessionPath !== original.sessionPath
+      || alias.agent !== (linked.get(id) ?? original).agent)) {
+      conflict("Session alias contradicts its journaled identity.");
+    }
+  }
+  for (const link of links) {
+    const job = link.launchId === undefined ? undefined : jobs.get(link.launchId);
+    const alias = link.agentId === undefined ? undefined : aliases.get(link.agentId);
+    if (job && (job.childSessionId !== link.childSessionId || job.agent !== link.agent || job.toolCallId !== link.toolCallId
+      || link.agentId !== undefined && job.agentId !== link.agentId)
+      || alias && (alias.sessionId !== link.childSessionId || !job && alias.agent !== link.agent)) {
+      conflict("Session link contradicts its journaled or aliased identity.");
+    }
+  }
+  const initialRole = (id: string | undefined, role: string) => (id && first.get(id)?.agent) || role;
+  return { jobs, aliases, links, byLaunch, initialRole };
+}
 
 /** Compatibility evidence for this deletion only. It never changes a header or a reader's cwd. */
 export function prepareHistoryMigration(input: {
@@ -67,10 +105,8 @@ export function prepareHistoryMigration(input: {
     const inherited = parents.has(source.id);
     const reader = readers.get(source.id);
     if (!reader) continue;
-    const entries = reader.getEntries();
-    const aliases = readAgentAliases(entries);
-    const links = readSubagentSessionLinks(entries);
-    for (const job of readSubagentJournal(entries).jobs.values()) {
+    const { jobs, aliases, byLaunch, initialRole } = historyDispatches(reader.getEntries(), conflict);
+    for (const job of jobs.values()) {
       if (!job.childSessionId || !job.sessionPath) continue;
       const child = byId.get(job.childSessionId);
       if (child?.path === job.sessionPath) continue;
@@ -85,16 +121,15 @@ export function prepareHistoryMigration(input: {
       }
       const pair = { oldStore, oldHome: oldHome!, newHome: newHome! };
       if (relocation && relocation.oldStore !== oldStore) conflict("Session history has inconsistent migration prefixes.");
-      const alias = aliases.find((item) => item.id === job.agentId);
-      const link = links.find((item) => item.launchId === job.launchId);
+      const alias = aliases.get(job.agentId);
+      const link = byLaunch.get(job.launchId);
       // Incomplete launches (including interrupted continuations) cannot establish
       // a transformation, but may use one established by an earlier full dispatch.
       if (!alias || !link) continue;
       const name = child && readers.get(child.id)?.getSessionName();
-      if (!alias || alias.sessionId !== job.childSessionId || alias.sessionPath !== job.sessionPath || alias.agent !== job.agent
-        || !link || link.childSessionId !== job.childSessionId || link.agent !== job.agent || link.agentId !== job.agentId
-        || link.toolCallId !== job.toolCallId || link.ownerSessionId !== job.ownerSessionId
-        || child && (name !== `easyresearch:${job.agent}` && name !== `lazyresearch:${job.agent}`
+      const marker = initialRole(job.agentId, job.agent);
+      if (link.agentId !== job.agentId || link.ownerSessionId !== job.ownerSessionId
+        || child && (name !== `easyresearch:${marker}` && name !== `lazyresearch:${marker}`
           || !inherited && !sameProject(source.cwd, child.cwd, pair))) {
         conflict("Session migration lacks matching role, ownership, path, or workspace evidence.");
       }

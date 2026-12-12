@@ -6,6 +6,7 @@ import type {
   ApiUsageTotalsDto,
 } from "./contracts";
 import { AUTO_TITLE_RESULT } from "../runtime/session-title";
+import { projectSessionTimeline } from "./session-timeline";
 
 interface SessionUsageProjection {
   direct: ApiUsageTotalsDto;
@@ -103,12 +104,14 @@ export function addApiUsageTotals(target: ApiUsageTotalsDto, usage: ApiUsageDto 
 
 function usageRecord(sessionId: string, entry: unknown, afterEntryId?: string): ApiUsageRecordDto | undefined {
   if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.timestamp !== "string") return undefined;
-  if (entry.type === "custom" && entry.customType === AUTO_TITLE_RESULT && isRecord(entry.data)) {
-    const usage = readUsage(entry.data.usage);
-    if (!usage || typeof entry.data.provider !== "string" || typeof entry.data.model !== "string") return undefined;
-    return { id: entry.id, sessionId, source: "title", timestamp: entry.timestamp,
+  if (entry.type === "usage" || (entry.type === "custom" && entry.customType === AUTO_TITLE_RESULT)) {
+    const data = entry.type === "usage" ? entry : entry.data;
+    if (!isRecord(data) || typeof data.provider !== "string" || !data.provider || typeof data.model !== "string" || !data.model) return undefined;
+    const usage = readUsage(data.usage);
+    if (!usage) return undefined;
+    return { id: entry.id, sessionId, source: entry.type === "usage" ? "usage" : "title", timestamp: entry.timestamp,
       anchor: { kind: "standalone", ...(afterEntryId === undefined ? {} : { afterEntryId }) },
-      provider: entry.data.provider, model: entry.data.model, usage };
+      provider: data.provider, model: data.model, usage };
   }
   if (entry.type === "message" && isRecord(entry.message)) {
     const usage = readUsage(entry.message.usage);
@@ -164,11 +167,23 @@ export function projectApiUsageRecord(sessionId: string, entry: unknown): ApiUsa
   return usageRecord(sessionId, entry, afterEntryId);
 }
 
-function recordsFromEntries(sessionId: string, entries: readonly unknown[]): ApiUsageRecordDto[] {
+function recordsFromEntries(sessionId: string, entries: readonly unknown[], inline = false): ApiUsageRecordDto[] {
   const records: ApiUsageRecordDto[] = [];
   let previousEntryId: string | undefined;
-  for (const entry of entries) {
-    const record = usageRecord(sessionId, entry, previousEntryId);
+  let visibleEntryId: string | undefined;
+  let previousStandalone = -1;
+  for (const [index, entry] of entries.entries()) {
+    const standalone = inline && isRecord(entry) && entry.type === "usage";
+    if (standalone) {
+      // Metadata and other usage rows are not timeline anchors. Only scan back
+      // over the interval since the last standalone record, once per branch.
+      for (let i = index - 1; i > previousStandalone; i--) {
+        const visible = projectSessionTimeline([entries[i]])[0];
+        if (visible) { visibleEntryId = visible.entryId; break; }
+      }
+      previousStandalone = index;
+    }
+    const record = usageRecord(sessionId, entry, standalone ? visibleEntryId : previousEntryId);
     if (record) records.push(record);
     if (isRecord(entry) && typeof entry.id === "string") previousEntryId = entry.id;
   }
@@ -184,7 +199,7 @@ export function projectSessionUsage(
   const byModel = new Map<string, ApiUsageModelSummaryDto>();
   for (const record of recordsFromEntries(sessionId, entries)) {
     addApiUsageTotals(direct, record.usage);
-    const key = (record.source === "assistant" || record.source === "title") && record.provider && record.model
+    const key = record.provider && record.model
       ? `${record.provider}/${record.model}`
       : "internal";
     let summary = byModel.get(key);
@@ -205,7 +220,7 @@ export function projectSessionUsage(
   return {
     direct,
     models: [...byModel.values()],
-    inlineUsage: recordsFromEntries(sessionId, branchEntries),
+    inlineUsage: recordsFromEntries(sessionId, branchEntries, true),
   };
 }
 
@@ -228,7 +243,7 @@ export function applyApiUsageRecord(
   const target = byId.get(record.sessionId);
   if (!target) return undefined;
   addApiUsageTotals(target.direct, record.usage);
-  const modelKey = (record.source === "assistant" || record.source === "title") && record.provider && record.model
+  const modelKey = record.provider && record.model
     ? `${record.provider}/${record.model}`
     : "internal";
   let model = target.models.find((candidate) => candidate.key === modelKey);

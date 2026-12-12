@@ -516,8 +516,18 @@ export function getChildSnapshot(parentId: string, childId: string): Promise<Chi
   return requestJson(routes.childSnapshot(parentId, childId), parseChildSnapshot);
 }
 
-export function sendPrompt(id: string, message: string): Promise<void> {
-  return requestVoid(routes.messages(id), json("POST", { message }));
+export function sendPrompt(id: string, message: string): Promise<{ handled: true } | undefined> {
+  return requestJson(
+    routes.messages(id),
+    (value) => {
+      if (!value || typeof value !== "object" || !("ok" in value) || value.ok !== true)
+        throw new Error("Invalid prompt acknowledgement");
+      if (!("handled" in value)) return;
+      if (value.handled !== true) throw new Error("Invalid prompt disposition");
+      return { handled: true as const };
+    },
+    json("POST", { message }),
+  );
 }
 
 /** Admission only. A failed or cancelled view request never reopens/resends a prompt. */

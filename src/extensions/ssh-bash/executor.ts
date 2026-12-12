@@ -160,6 +160,9 @@ export function createSshExecutor(deps: SshExecutorDependencies = {}) {
           channel.on("close", (code?: number | null, signal?: string) => {
             if (settled) return;
             observedExit = { exitCode: typeof code === "number" ? code : null, ...(signal ? { signal } : {}) };
+            if (observedExit.exitCode === null && !signal && !failure) {
+              failure = new Error("SSH channel closed without an exit status or signal; command completion is unknown.");
+            }
             if (!request.onOutput) { stdout += decoders.stdout.end(); stderr += decoders.stderr.end(); }
             result = { stdout, stderr, exitCode: typeof code === "number" ? code : request.onOutput ? null : 255,
               ...(signal ? { signal } : {}) };

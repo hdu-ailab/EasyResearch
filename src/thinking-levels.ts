@@ -7,6 +7,14 @@ export function isThinkingLevel(value: unknown): value is (typeof EXTENDED_THINK
   return typeof value === "string" && (EXTENDED_THINKING_LEVELS as readonly string[]).includes(value);
 }
 
+export function supportedThinkingLevel(requested: (typeof EXTENDED_THINKING_LEVELS)[number], levels: readonly string[]) {
+  for (let index = EXTENDED_THINKING_LEVELS.indexOf(requested); index >= 0; index -= 1) {
+    const candidate = EXTENDED_THINKING_LEVELS[index]!;
+    if (levels.includes(candidate)) return candidate;
+  }
+  return EXTENDED_THINKING_LEVELS.find(level => levels.includes(level)) ?? "off";
+}
+
 export interface ThinkingAwareModel {
   reasoning?: boolean;
   thinkingLevelMap?: Partial<Record<string, string | null>> | null | undefined;

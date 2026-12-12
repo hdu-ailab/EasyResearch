@@ -43,6 +43,39 @@ function fixture(maxPending?: number) {
   return { broker, subscriptions, closed };
 }
 describe("SharedWorker port ownership", () => {
+  it("signals per-page capacity without dropping the existing subscriptions or a peer", () => {
+    const f = fixture();
+    const a = port();
+    const b = port();
+    f.broker.attach(a.value);
+    f.broker.attach(b.value);
+    b.send({ type: "subscribe", id: "config", path: "/api/config/events" });
+    for (let i = 0; i < 65; i++) a.send({ type: "subscribe", id: String(i), path: `/api/sessions/${i}/events` });
+    expect(a.output.at(-1)).toMatchObject({ type: "capacity" });
+    expect(f.closed).toEqual([]);
+    expect(f.subscriptions.size).toBe(65);
+    a.send({ type: "bye" });
+    expect(f.subscriptions.size).toBe(1);
+    [...f.subscriptions.values()][0]!.onEvent("still connected");
+    expect(b.output.at(-1)).toMatchObject({ type: "batch", items: [{ event: "still connected" }] });
+  });
+
+  it("protects the physical channel at aggregate capacity and reuses released slots", () => {
+    const f = fixture();
+    const peers = Array.from({ length: 5 }, () => port());
+    for (const peer of peers) f.broker.attach(peer.value);
+    for (const peer of peers.slice(0, 4)) {
+      for (let i = 0; i < 64; i++) peer.send({ type: "subscribe", id: String(i), path: `/api/sessions/${i}/events` });
+    }
+    const last = peers.at(-1)!;
+    last.send({ type: "subscribe", id: "config", path: "/api/config/events" });
+    expect(last.output.at(-1)).toMatchObject({ type: "capacity" });
+    expect(f.subscriptions.size).toBe(256);
+    peers[0]!.send({ type: "unsubscribe", id: "0" });
+    last.send({ type: "subscribe", id: "config", path: "/api/config/events" });
+    expect(f.subscriptions.size).toBe(256);
+  });
+
   it("namespaces identical page-local ids and releases only the departing view", () => {
     const f = fixture();
     const a = port();

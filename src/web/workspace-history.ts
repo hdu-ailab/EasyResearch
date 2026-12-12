@@ -7,31 +7,15 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { SessionHistoryConflictError, type SessionHistoryTarget } from "./session-deletion";
 import type { SubagentSessionStore } from "./subagent-sessions";
 import { createLogger } from "../runtime/logger";
+import { readSessionHeader } from "../runtime/session-header";
 
 const logger = createLogger("workspace-history");
 
-function readHeader(path: string): { value: Record<string, unknown>; length: number } {
-  const fd = openSync(path, "r");
+function readHeader(path: string) {
   try {
-    const chunks: Buffer[] = [];
-    let length = 0;
-    while (length < 1024 * 1024) {
-      const buffer = Buffer.alloc(16 * 1024);
-      const count = readSync(fd, buffer, 0, buffer.length, length);
-      const newline = buffer.subarray(0, count).indexOf(10);
-      chunks.push(buffer.subarray(0, newline < 0 ? count : newline));
-      length += newline < 0 ? count : newline + 1;
-      if (newline >= 0 || count === 0) {
-        const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-        if (!value || typeof value !== "object" || Array.isArray(value)) break;
-        return { value: value as Record<string, unknown>, length };
-      }
-    }
-    throw new Error("Invalid session header");
+    return readSessionHeader(path);
   } catch {
     throw new SessionHistoryConflictError(`Cannot verify session header: ${path}`);
-  } finally {
-    closeSync(fd);
   }
 }
 

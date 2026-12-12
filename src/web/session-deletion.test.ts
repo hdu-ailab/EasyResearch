@@ -15,6 +15,8 @@ import {
   deleteSessionHistory, SessionHistoryConflictError, type SessionHistoryTarget,
 } from "./session-deletion";
 import { createReadonlySubagentSessionStore, type SubagentSessionStore } from "./subagent-sessions";
+import { createManagedShellManager } from "../background/shell";
+import { BackgroundOutputService } from "./background-output";
 
 type Pi = Awaited<ReturnType<typeof importPi>>;
 type Manager = ReturnType<Pi["SessionManager"]["create"]>;
@@ -689,6 +691,37 @@ describe("deleteSessionHistory", () => {
     expect([root, child].map((session) => readFileSync(session.path))).toEqual(before);
   });
 
+  it("reclaims acknowledged shell captures only for physically removed histories after a successful deletion", async () => {
+    const root = history();
+    const missing = history(false);
+    dispatch(root, missing);
+    const agentDir = pi.getAgentDir();
+    const shell = createManagedShellManager({ agentDir, cwd, rootSessionID: root.id, worker: false });
+    const output = new BackgroundOutputService({ agentDir, isKnownRoot: async id => id === root.id, publish() {} });
+    shell.attachOwner({ sessionID: root.id, cwd, notify: async () => {} });
+    try {
+      await shell.executeRemote(root.id, { command: "fixture" }, async ({ onOutput }) => {
+        onOutput("verified");
+        return { exitCode: 0 };
+      });
+      const file = shell.tasks()[0]!.outputPath!;
+      await shell.dispose();
+      const onDeleted = vi.fn((ids: readonly string[]) => output.removeDeleted(ids));
+      await expect(deleteSessionHistory(root, { store, sessionsDir, onDeleted,
+        removeFile() { throw new Error("blocked"); },
+      })).rejects.toThrow("blocked");
+      expect(onDeleted).not.toHaveBeenCalled();
+      expect(readFileSync(file, "utf8")).toBe("verified");
+      await deleteSessionHistory(root, { store, sessionsDir, onDeleted });
+      expect(onDeleted).toHaveBeenCalledWith([root.id]);
+      expect(existsSync(file)).toBe(false);
+      expect(existsSync(file.replace(/\.out$/, ".json"))).toBe(false);
+    } finally {
+      output.close();
+      await shell.dispose();
+    }
+  });
+
   it("permits a missing lazy root only under explicit owned-session authority", async () => {
     const root = history(false);
     const hadStore = existsSync(sessionsDir);
@@ -745,6 +778,26 @@ describe("deleteSessionHistory", () => {
     const before = files.map((session) => readFileSync(session.path));
     await expect(deleteSessionHistory(root, { sessionsDir, store })).rejects.toBeInstanceOf(SessionHistoryConflictError);
     expect(files.map((session) => readFileSync(session.path))).toEqual(before);
+  });
+
+  it("allows a verified role change without blocking other workspaces or unlinking a shared child", async () => {
+    const parent = history();
+    const child = history();
+    child.manager.appendSessionInfo("easyresearch:search");
+    dispatch(parent, child);
+    const copied = fork(parent, cwd);
+    const coordinator = new SubagentCoordinator(parent.manager);
+    const next = { ...agent, name: "experiment" };
+    const continued = coordinator.reserveDispatch({ ownerSessionId: parent.id, toolCallId: randomUUID(),
+      requested: next.name, description: "continue", sessionID: child.id, catalog: { all: [next], available: [next] } });
+    coordinator.recordMaterialized(continued, { childSessionId: child.id, sessionPath: child.path });
+    coordinator.recordLaunchAcknowledged(continued.launchId);
+    coordinator.recordTerminal({ launchId: continued.launchId, status: "complete" });
+    const other = history(true, join(home, "unrelated"));
+    expect(await deleteSessionHistory(other, { store, sessionsDir })).toEqual([other.id]);
+    expect(await deleteSessionHistory(parent, { store, sessionsDir })).toEqual([parent.id]);
+    expect(existsSync(child.path)).toBe(true);
+    expect(await deleteSessionHistory(copied, { store, sessionsDir })).toEqual([child.id, copied.id]);
   });
 
   it("refuses direct deletion of a history referenced by a surviving root", async () => {

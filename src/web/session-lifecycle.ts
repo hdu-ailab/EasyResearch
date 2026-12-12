@@ -36,6 +36,7 @@ export function createSessionHistoryLifecycle(input: {
   sessionsDir: string;
   usage: Pick<SubagentSessionService, "invalidateUsage">;
   removeFile?: DeleteSessionHistoryOptions["removeFile"];
+  onDeleted?: DeleteSessionHistoryOptions["onDeleted"];
 }) {
   const { registry, store, usage } = input;
   return {
@@ -54,7 +55,7 @@ export function createSessionHistoryLifecycle(input: {
       }
       if (target) validateHistoricalSession(target, store);
       const prepare = () => prepareSessionDeletion([target!], {
-        sessionsDir: input.sessionsDir, store, removeFile: input.removeFile,
+        sessionsDir: input.sessionsDir, store, removeFile: input.removeFile, onDeleted: input.onDeleted,
         onRemoved: (sessionId) => {
           if (sessionId !== id) registry.publishSessionEvent(sessionId, { type: "session_deleted", sessionId });
         },
@@ -103,7 +104,7 @@ export function createSessionHistoryLifecycle(input: {
                 return;
               }
               const after = await prepareSessionDeletion([target], {
-                sessionsDir: input.sessionsDir, store, allowMissingRoot, removeFile: input.removeFile,
+                sessionsDir: input.sessionsDir, store, allowMissingRoot, removeFile: input.removeFile, onDeleted: input.onDeleted,
               });
               if (after.cwds.some((cwd) => !heldCwds.includes(cwd))) {
                 throw new SessionHistoryConflictError("Session deletion requires newly discovered workspace ownership.");

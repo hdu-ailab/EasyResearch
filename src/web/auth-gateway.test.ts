@@ -750,7 +750,7 @@ describe("dual-method providers", () => {
 });
 
 describe("AuthGateway timeout", () => {
-  it("fires error reason:timeout when the flow exceeds timeoutMs", async () => {
+  it.each([10_000, 2_592_000_000])("fires error reason:timeout only after %i ms", async (timeoutMs) => {
     vi.useFakeTimers();
     try {
       const loginImpl = vi.fn(async (_id: string, _type: string, interaction: any) => {
@@ -759,13 +759,15 @@ describe("AuthGateway timeout", () => {
       });
       const store = createAuthFlowStore();
       const gw = createAuthGateway(fakeRuntime([anthropicProvider] as any, loginImpl as any), store, {
-        timeoutMs: 10_000,
+        timeoutMs,
       });
       const seen: AuthFlowEventDto[] = [];
       const flow = runPreflightedFlow(gw, { flowId: "f1", providerId: "anthropic", type: "api_key" });
       await vi.waitFor(() => expect(store.pendingKind("f1")).toBe("secret"));
       const unsub = store.subscribe("f1", (e) => seen.push(e));
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(timeoutMs - 100);
+      expect(store.get("f1")?.terminated).toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
       await flow;
       const err = seen.find((e: any) => e.type === "error") as any;
       expect(err).toBeTruthy();

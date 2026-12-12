@@ -124,6 +124,47 @@ describe("subagent tab state", () => {
     expect(state.tabs).toEqual([]);
   });
 
+  it.each(["temporary", "retained", "hidden"])(
+    "tracks a %s child by launch when reconnect changes its reused row key",
+    (mode) => {
+      const first = { ...subagentTool({ childSessionId: "older", status: "complete" }), launchId: "first" };
+      const live = { ...subagentTool({ childSessionId: "current" }), key: "live-key", launchId: "second" };
+      let state = syncRunningSubagentTabs(empty, [first, live], "root");
+      if (mode === "retained") {
+        state = retainSubagentTab(state, "root", live.key);
+        state = promoteSubagentTab(state, {
+          ...summary({ toolCallId: live.key, childSessionId: "current" }),
+          launchId: "second",
+        });
+      }
+      if (mode === "hidden") state = closeSubagentTab(state, state.tabs[0]!.key);
+      const persisted = { ...live, key: "persisted-key" };
+      state = syncRunningSubagentTabs(state, [first, persisted], "root");
+      expect(state.tabs.map((tab) => tab.toolCallId)).toEqual(mode === "hidden" ? [] : [persisted.key]);
+      state = syncRunningSubagentTabs(state, [first, { ...persisted, running: false, done: true }], "root");
+      expect(state.hiddenRunningToolCalls).toEqual([]);
+      expect(state.tabs).toEqual(
+        mode === "retained" ? [expect.objectContaining({ key: "session:current", running: false })] : [],
+      );
+    },
+  );
+
+  it("keeps one joined launch hidden through a follow-up and releases it at termination", () => {
+    const first = { ...subagentTool({ childSessionId: "shared" }), launchId: "one" };
+    const joined = { ...first, key: "follow-up", toolCallId: "follow-up" };
+    let state = syncRunningSubagentTabs(empty, [first], "root");
+    state = closeSubagentTab(state, state.tabs[0]!.key);
+    state = syncRunningSubagentTabs(state, [first, joined], "root");
+    expect(state.tabs).toEqual([]);
+    expect(state.hiddenRunningToolCalls).toHaveLength(1);
+    state = syncRunningSubagentTabs(
+      state,
+      [first, joined].map((tool) => ({ ...tool, done: true, running: false })),
+      "root",
+    );
+    expect(state).toEqual(empty);
+  });
+
   it("does not collapse an untouched tab at launch acknowledgement", () => {
     const launching = subagentTool({ toolCallId: "launch", supervised: false });
     const state = syncRunningSubagentTabs(empty, [launching], "root");

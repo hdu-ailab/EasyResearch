@@ -68,11 +68,16 @@ function previewEntry(entry: TranscriptTimelineEntryDto, bytes: number, budget: 
   } as AgentMessage };
 }
 
-function windowUsage(records: readonly ApiUsageRecordDto[], timeline: readonly TranscriptTimelineEntryDto[]): ApiUsageRecordDto[] {
+function windowUsage(records: readonly ApiUsageRecordDto[], timeline: readonly TranscriptTimelineEntryDto[], first: boolean): ApiUsageRecordDto[] {
   const entries = new Set(timeline.map((entry) => entry.entryId));
   // Each projected record is keyed by its own persisted Pi entry. A render
   // anchor may live on a different page (or reuse a provider tool-call id).
-  return records.filter((record) => entries.has(record.id));
+  return records.filter((record) => {
+    if (record.source === "usage" && record.anchor.kind === "standalone") {
+      return record.anchor.afterEntryId === undefined ? first : entries.has(record.anchor.afterEntryId);
+    }
+    return entries.has(record.id);
+  });
 }
 
 /** A cursor pins immutable Pi entries. New appends do not move an older page. */
@@ -105,7 +110,7 @@ export function pageTranscript(
   }
   const result = (): TranscriptPageDto => ({
     timeline: selected,
-    ...(source.inlineUsage === undefined ? {} : { inlineUsage: windowUsage(source.inlineUsage, selected) }),
+    ...(source.inlineUsage === undefined ? {} : { inlineUsage: windowUsage(source.inlineUsage, selected, start === 0) }),
     ...(start > 0 && anchor ? { history: { cursor: Buffer.from(JSON.stringify({ session, anchor, before: selected[0]!.entryId } satisfies Cursor)).toString("base64url") } } : {}),
   });
   let page = result();
@@ -114,6 +119,21 @@ export function pageTranscript(
     selected.shift();
     start++;
     page = result();
+  }
+  // Any number of cache warms can share a single visible anchor. Prefer the
+  // most recent details; complete accounting stays in the statistics projection.
+  if (page.inlineUsage?.some(record => record.source === "usage") && jsonBytes(page) > maxBytes) {
+    const retained = page.inlineUsage.filter(record => record.source !== "usage");
+    let remaining = maxBytes - jsonBytes({ ...page, inlineUsage: retained });
+    const keep = new Set(retained);
+    for (let index = page.inlineUsage.length - 1; index >= 0; index--) {
+      const record = page.inlineUsage[index]!;
+      if (record.source !== "usage") continue;
+      remaining -= jsonBytes(record) + 1;
+      if (remaining < 0) break;
+      keep.add(record);
+    }
+    page.inlineUsage = page.inlineUsage.filter(record => keep.has(record));
   }
   return page;
 }

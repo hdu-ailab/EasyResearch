@@ -18,6 +18,7 @@ import type { SubagentShellService } from "./background-periods";
 import { createSubagentDispatchExtension } from "../extensions/subagent-dispatch";
 import { recoverSubagentTree, type RecoverySessionStore } from "./recovery";
 import { createSubagentTool } from "./tool";
+import { relocateWorkspaceHistories } from "../web/workspace-history";
 
 vi.mock("../runtime/logger", () => ({ createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} }) }));
 
@@ -101,7 +102,7 @@ async function harness(extensions: ExtensionFactory[] = [], retry: { enabled: bo
     const next = new SubagentSupervisor({ coordinator: nextCoordinator, launchStage });
     attach(next, journal);
     cleanups.push(() => next.dispose());
-    await next.recoverBackground({ cwd: join(root, "project"), liveConfiguration: live, verifiedPriorOwnerDead: true });
+    await next.recoverBackground({ cwd: journal.getCwd(), liveConfiguration: live, verifiedPriorOwnerDead: true });
     return { coordinator: nextCoordinator, supervisor: next, manager: journal };
   };
   return { ai, pi, provider, sessions, coordinator, supervisor, launch, notices, manager, live, restart, rows, bindings,
@@ -115,6 +116,78 @@ async function harness(extensions: ExtensionFactory[] = [], retry: { enabled: bo
 }
 
 describe("native background subagent ownership", () => {
+  it("refuses recovered shell work that has no verified owner in the root journal", async () => {
+    const h = await harness();
+    const attachOwner = vi.fn(() => () => {});
+    const shell: SubagentShellService = {
+      attachOwner, subscribe: () => () => {}, cancel: async () => {},
+      hasWork: id => !id || id === "unknown",
+      tasks: () => [{ id: "missing", sessionID: "unknown", kind: "shell", description: "lost", status: "cancelled", blocking: false }],
+    };
+    await expect(h.restart(shell)).rejects.toThrow(/shell owner/i);
+    expect(attachOwner).not.toHaveBeenCalled();
+  });
+
+  it.each(["disabled", "startup failure", "relocated", "partially relocated", "replaced root"])("preserves pending shell results without waking an unavailable child: %s", async (reason) => {
+    const h = await harness();
+    const launched = await h.launch();
+    await vi.waitFor(() => expect(h.notices).toHaveLength(1));
+    const id = launched.job.childSessionId;
+    const file = h.sessions[0]!.sessionFile!;
+    await h.supervisor.suspendAll();
+    await h.supervisor.dispose();
+    if (reason === "disabled") h.rows[1]!.enabled = false;
+    else if (reason === "startup failure") h.setCreateSessionGate(async () => { throw new Error("unavailable"); });
+    const { createManagedShellManager } = await import("../background/shell");
+    const settings = { rootSessionID: h.manager.getSessionId(), cwd: join(root, "project"), agentDir: join(root, "agent"), worker: false as const };
+    const first = createManagedShellManager(settings);
+    cleanups.push(() => first.dispose());
+    first.attachOwner({ sessionID: id, cwd: settings.cwd, notify: async () => { throw new Error("not delivered"); } });
+    await first.executeRemote(id, { command: "fixture", background: true }, async ({ onOutput }) => {
+      onOutput("retained child result");
+      return { exitCode: 0 };
+    });
+    await vi.waitFor(() => expect(first.tasks()[0]?.status).toBe("completed"));
+    await first.dispose();
+    if (reason === "relocated" || reason === "partially relocated" || reason === "replaced root") {
+      const histories = [{ id: settings.rootSessionID, path: h.manager.getSessionFile()!, cwd: settings.cwd }];
+      if (reason !== "partially relocated") histories.push({ id, path: file, cwd: settings.cwd });
+      const moved = join(root, "moved");
+      mkdirSync(moved);
+      relocateWorkspaceHistories(histories, () => moved);
+      settings.cwd = moved;
+      if (reason === "replaced root") {
+        vi.spyOn(h.live, "resolveAgents").mockImplementationOnce(async () => {
+          const path = h.manager.getSessionFile()!;
+          const [header, ...tail] = readFileSync(path, "utf8").split("\n");
+          writeFileSync(path, [JSON.stringify({ ...JSON.parse(header!), id: "other-root" }), ...tail].join("\n"));
+          return h.rows;
+        });
+      }
+    }
+    const next = createManagedShellManager(settings);
+    cleanups.push(() => next.dispose());
+    await next.recover({ verifyPriorOwner: async () => true });
+    expect(next.hasWork(id)).toBe(true);
+    if (reason === "partially relocated" || reason === "replaced root") {
+      const before = readFileSync(file);
+      await expect(h.restart(next)).rejects.toThrow(/shell owner/i);
+      expect(next.hasWork(id)).toBe(true);
+      expect(readFileSync(file)).toEqual(before);
+      return;
+    }
+    const restored = await h.restart(next);
+    await next.flushNotifications();
+    expect(next.hasWork()).toBe(false);
+    expect(restored.coordinator.journal().jobs.get(launched.job.launchId)?.status).toBe("complete");
+    const entries = h.pi.SessionManager.open(file).getEntries();
+    const notices = entries.filter(entry => entry.type === "custom" && entry.customType === "easyresearch:background_inbox"
+      && JSON.stringify(entry.data).includes("retained child result"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ data: { ownerSessionID: id, wake: false } });
+    expect(h.provider.state.callCount).toBe(1);
+  });
+
   it.each([false, true])("classifies materialized children before awaited setup, including setup failure=%s", async (failSetup) => {
     const h = await harness();
     const entered = deferred(); const release = deferred();

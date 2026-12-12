@@ -10,6 +10,7 @@ import type {
   TreeNavigationResultDto,
 } from "../../../web/contracts";
 import {
+  ApiError,
   abortSession,
   connectSessionEvents,
   getSnapshot,
@@ -66,7 +67,7 @@ export interface SessionConnection {
   accepting: boolean;
   pendingOutput: boolean;
   subscribeBackgroundOutput(listener: (taskId: string) => void): () => void;
-  send(text: string): Promise<void>;
+  send(text: string): Promise<"rejected" | undefined>;
   abort(): Promise<void>;
   refresh(): void;
   /** Move the session leaf to an entry in place, then refresh the view. */
@@ -185,6 +186,9 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
   const connectionTokenRef = useRef<ConnectionToken | null>(null);
   const navigationRef = useRef<{ connection: ConnectionToken } | null>(null);
   const sendOperationRef = useRef<GenerationToken | null>(null);
+  // Run feedback can settle before its HTTP receipt. Only Stop or a terminal
+  // view transition revokes the sending composer's draft recovery ownership.
+  const draftEpoch = useRef(0);
   const pendingStreamReadyRef = useRef<PendingStreamReady | null>(null);
   const runGenerationRef = useRef(0);
   const backgroundRevisionRef = useRef(0);
@@ -233,6 +237,7 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      draftEpoch.current++;
       cancelOperation(sendOperationRef.current);
     };
   }, [cancelOperation]);
@@ -563,8 +568,14 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
   }, [clearRootRun, connectionTarget.generation, rejectPendingStream, reportMissing, sessionId, updateSessionPath]);
 
   const send = useCallback(
-    async (text: string) => {
+    async (text: string): Promise<"rejected" | undefined> => {
       if (!mountedRef.current || deletedRef.current) return;
+      const epoch = draftEpoch.current;
+      const ownsDraft = () => mountedRef.current && !deletedRef.current && draftEpoch.current === epoch;
+      const lateRefusal = (error: unknown) =>
+        ownsDraft() && error instanceof ApiError && error.status >= 400 && error.status < 500
+          ? ("rejected" as const)
+          : undefined;
       // While a run is active, the message is queued as a steer (ADR-083):
       // POST with no accepting/pendingOutput lifecycle, since the run owns
       // the stream. When idle, run the full prompt lifecycle below.
@@ -574,9 +585,11 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
           setNotice(null);
           await sendPrompt(sessionId, text);
         } catch (error: unknown) {
-          if (!mountedRef.current || deletedRef.current || connectionTokenRef.current !== connection) return;
+          if (!ownsDraft()) return;
+          if (connectionTokenRef.current !== connection) return lateRefusal(error);
           reportMissing(error);
           setNotice(error instanceof Error ? error.message : String(error));
+          return "rejected";
         }
         return;
       }
@@ -588,21 +601,29 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
       setNotice(null);
       pendingBaseline.current = assistantOutputCount(viewRef.current);
       setPendingOutput(true);
-      try {
-        await sendPrompt(sessionId, text);
+      const admit = async (id: string) => {
+        const response = await sendPrompt(id, text);
         if (!isCurrentOperation(operation)) return;
         setAccepting(false);
+        if (response?.handled) {
+          pendingBaseline.current = null;
+          setPendingOutput(false);
+        }
         operation.active = false;
         sendOperationRef.current = null;
+      };
+      try {
+        await admit(sessionId);
       } catch (error: unknown) {
-        if (!isCurrentOperation(operation)) return;
+        if (!isCurrentOperation(operation)) return lateRefusal(error);
         reportMissing(error);
         const message = error instanceof Error ? error.message : String(error);
         const path = sessionPathRef.current;
         if (isUnknownSession(error) && path) {
+          let resubmitting = false;
           try {
             const dto = await openSession(path);
-            if (!isCurrentOperation(operation)) return;
+            if (!isCurrentOperation(operation)) return lateRefusal(error);
             updateSessionPath(dto.sessionFile ?? path);
             sessionIdRef.current = dto.id;
             const connectionGeneration = nextGeneration();
@@ -618,15 +639,12 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
             if (connectionTokenRef.current) connectionTokenRef.current.active = false;
             setConnectionTarget({ sessionId: dto.id, generation: connectionGeneration });
             await streamReady;
-            if (!isCurrentOperation(operation)) return;
-            await sendPrompt(dto.id, text);
-            if (!isCurrentOperation(operation)) return;
-            setAccepting(false);
-            operation.active = false;
-            sendOperationRef.current = null;
+            if (!isCurrentOperation(operation)) return lateRefusal(error);
+            resubmitting = true;
+            await admit(dto.id);
             return;
           } catch (reopenError: unknown) {
-            if (!isCurrentOperation(operation)) return;
+            if (!isCurrentOperation(operation)) return lateRefusal(resubmitting ? reopenError : error);
             reportMissing(reopenError);
             setAccepting(false);
             setPendingOutput(false);
@@ -634,7 +652,7 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
             setNotice(reopenError instanceof Error ? reopenError.message : String(reopenError));
             operation.active = false;
             sendOperationRef.current = null;
-            return;
+            return "rejected";
           }
         }
         if (!isCurrentOperation(operation)) return;
@@ -644,6 +662,7 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
         setNotice(message);
         operation.active = false;
         sendOperationRef.current = null;
+        return "rejected";
       }
     },
     [cancelOperation, isCurrentOperation, nextGeneration, reportMissing, sessionId, updateSessionPath],
@@ -659,6 +678,7 @@ export function useSessionConnection(options: UseSessionConnectionOptions): Sess
 
   const abort = useCallback(async () => {
     if (!mountedRef.current || deletedRef.current) return;
+    draftEpoch.current++;
     const targetSessionId = sessionIdRef.current;
     const connectionGeneration = connectionTokenRef.current?.generation;
     const runGeneration = runGenerationRef.current;

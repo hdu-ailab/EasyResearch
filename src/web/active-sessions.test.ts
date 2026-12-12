@@ -1326,6 +1326,40 @@ describe("ActiveSessionRegistry", () => {
     ]);
   });
 
+  it("holds an unpersisted session for its last subscriber, releasing it after disconnect", async () => {
+    vi.useFakeTimers();
+    registry = new ActiveSessionRegistry(factory, noopLogger, { idleTimeoutMs: 1000 });
+    const created = await registry.create({ cwd });
+    const disconnect = registry.subscribe(created.id, () => {});
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(registry.has(created.id)).toBe(true);
+    await registry.prompt(created.id, "first message");
+    disconnect();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(registry.has(created.id)).toBe(false);
+  });
+
+  it("does not discard the live session if restart cannot reopen its history", async () => {
+    registry = new ActiveSessionRegistry(factory, noopLogger, {
+      idleTimeoutMs: -1, validateOpen: () => { throw new UnknownSessionError("missing history"); },
+    });
+    const created = await registry.create({ cwd });
+    await expect(registry.restart(created.id)).rejects.toMatchObject({ code: "SESSION_HISTORY_CONFLICT" });
+    expect(registry.has(created.id)).toBe(true);
+    expect(factory.created[0]!.stats.stopped).toBe(0);
+  });
+
+  it("honors an idle lifetime longer than the timer limit", async () => {
+    vi.useFakeTimers();
+    const idleTimeoutMs = 2_592_000_000;
+    registry = new ActiveSessionRegistry(factory, noopLogger, { idleTimeoutMs });
+    const created = await registry.create({ cwd });
+    await vi.advanceTimersByTimeAsync(idleTimeoutMs - 1);
+    expect(registry.has(created.id)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(registry.has(created.id)).toBe(false);
+  });
+
   it("expires an idle child after the configured timeout", async () => {
     vi.useFakeTimers();
     registry = new ActiveSessionRegistry(factory, noopLogger, { idleTimeoutMs: 1000 });
@@ -1399,7 +1433,7 @@ describe("ActiveSessionRegistry", () => {
   it("retains the connected record when idle cleanup fails and permits retry", async () => {
     vi.useFakeTimers();
     registry = new ActiveSessionRegistry(factory, noopLogger, { idleTimeoutMs: 0 }, watcherFactory);
-    const created = await registry.create({ cwd });
+    const created = await registry.open({ cwd, sessionPath });
     const adapter = factory.created[0]!;
     const failure = new Error("idle cleanup failed");
     let fail = true;

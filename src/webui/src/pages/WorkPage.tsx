@@ -16,6 +16,7 @@ import {
   getChildSnapshot,
   getSessionCommands,
   getSessionTree,
+  getSnapshot,
   renameSession,
 } from "../api";
 import { parseSessionSnapshot } from "../api/parsers";
@@ -57,15 +58,20 @@ import {
   automaticRetryView,
   fromSnapshot,
   hydrateSubagentSummaryOwner,
+  reconcileSubagentPeriods,
   reduceSessionEvent,
   reduceSubagentSupervisorEvent,
+  reserveToolKey,
   type SessionViewState,
+  sameSubagentPeriod,
   type ToolView,
   terminateDeletedSession,
   terminateSessionRun,
+  toolEntryKeys,
 } from "../session-reducer";
 import {
   closeSubagentTab,
+  matchesSubagentTab,
   promoteSubagentTab,
   retainSubagentTab,
   type SubagentTabsState,
@@ -110,6 +116,7 @@ const emptyView: SessionViewState = {
   compactionState: "idle",
 };
 
+/** Tab promotion uses the same per-occurrence key as the clicked transcript row. */
 function subagentSummary(
   tool: ToolView,
   fallbackOwnerSessionId: string,
@@ -119,11 +126,11 @@ function subagentSummary(
   if (!childSessionId) return undefined;
   const status = tool.running ? "working" : tool.error ? "error" : "complete";
   if (link && (link.childSessionId !== tool.sessionId || link.step !== tool.step)) {
-    return { ...link, childSessionId };
+    return { ...link, toolCallId: tool.key, childSessionId };
   }
   return {
     ownerSessionId: tool.ownerSessionId ?? link?.ownerSessionId ?? fallbackOwnerSessionId,
-    toolCallId: tool.toolCallId ?? link?.toolCallId ?? tool.key,
+    toolCallId: tool.key,
     childSessionId,
     agent: tool.agentName ?? link?.agent ?? "subagent",
     status,
@@ -137,26 +144,33 @@ function subagentSummary(
   };
 }
 
-function mergeChildView(snapshot: SessionViewState, live: SessionViewState, preferLive = true): SessionViewState {
+function mergeChildView(
+  snapshot: SessionViewState,
+  live: SessionViewState,
+  preferLive: boolean,
+  settled: boolean,
+): SessionViewState {
   const entries = [
     ...snapshot.messages.map((value) => ({ kind: "message" as const, value })),
     ...snapshot.tools.map((value) => ({ kind: "tool" as const, value })),
     ...snapshot.summaries.map((value) => ({ kind: "summary" as const, value })),
     ...snapshot.completions.map((value) => ({ kind: "completion" as const, value })),
   ].sort((a, b) => a.value.order - b.value.order);
-  const identityKeys = (entry: (typeof entries)[number]): string[] => [
-    ...(entry.kind !== "message" ? [`${entry.kind}:key:${entry.value.key}`] : []),
-    ...(entry.kind === "message" && "entryId" in entry.value && entry.value.entryId
-      ? [`message:entry:${entry.value.entryId}`]
-      : []),
-    ...(entry.kind === "message" && "identity" in entry.value && entry.value.identity
-      ? [`message:identity:${entry.value.identity}`]
-      : []),
-    ...(entry.kind === "message" && entry.value.usageOnly && entry.value.apiUsage
-      ? [`message:usage:${entry.value.apiUsage.id}`]
-      : []),
-  ];
+  const identityKeys = (entry: (typeof entries)[number]): string[] => {
+    if (entry.kind === "tool") {
+      const tool = entry.value;
+      return tool.summaryOnly ? [`tool:summary:${tool.launchId ?? tool.key}`] : toolEntryKeys(tool);
+    }
+    if (entry.kind !== "message") return [`${entry.kind}:key:${entry.value.key}`];
+    const message = entry.value;
+    return [
+      ...(message.entryId ? [`message:entry:${message.entryId}`] : []),
+      ...(message.identity ? [`message:identity:${message.identity}`] : []),
+      ...(message.usageOnly && message.apiUsage ? [`message:usage:${message.apiUsage.id}`] : []),
+    ];
+  };
   const positions = new Map<string, number>();
+  const toolKeys = new Set(snapshot.tools.map((tool) => tool.key));
   for (const [index, entry] of entries.entries()) {
     for (const key of identityKeys(entry)) positions.set(key, index);
   }
@@ -167,10 +181,44 @@ function mergeChildView(snapshot: SessionViewState, live: SessionViewState, pref
     ...live.completions.map((value) => ({ kind: "completion" as const, value })),
   ].sort((a, b) => a.value.order - b.value.order)) {
     const keys = identityKeys(entry);
+    // A completed, fully loaded child is authoritative over execution-only
+    // frames with no persisted call or result identity. Never guess a pairing.
+    if (
+      settled &&
+      !snapshot.historyCursor &&
+      entry.kind === "tool" &&
+      !entry.value.supervised &&
+      entry.value.done &&
+      !keys.length
+    )
+      continue;
     const position = keys.map((key) => positions.get(key)).find((value) => value !== undefined);
     if (position === undefined) {
       for (const key of keys) positions.set(key, entries.length);
-      entries.push(entry);
+      if (entry.kind === "tool") {
+        const tool = entry.value;
+        const key = reserveToolKey(toolKeys, tool.key, tool.callEntryId ?? tool.resultEntryId ?? tool.order);
+        entries.push({ kind: "tool", value: { ...tool, key } });
+      } else entries.push(entry);
+    } else if (entry.kind === "tool") {
+      const prior = entries[position];
+      if (prior?.kind !== "tool") continue;
+      const saved = prior.value;
+      const current = entry.value;
+      const useLive = current.supervised
+        ? current.done || (preferLive && !(saved.supervised && saved.done))
+        : preferLive && !saved.resultEntryId && !saved.supervised;
+      entries[position] = {
+        kind: "tool",
+        value: {
+          ...saved,
+          ...(useLive ? current : saved),
+          key: saved.key,
+          callEntryId: saved.callEntryId ?? current.callEntryId,
+          resultEntryId: saved.resultEntryId ?? current.resultEntryId,
+          apiUsage: saved.apiUsage ?? current.apiUsage,
+        },
+      };
     } else if (preferLive) {
       entries[position] = entry;
       for (const key of keys) positions.set(key, position);
@@ -205,9 +253,9 @@ function mergeChildView(snapshot: SessionViewState, live: SessionViewState, pref
     messages: ordered
       .filter((entry) => entry.kind === "message")
       .map((entry) => entry.value as SessionViewState["messages"][number]),
-    tools: ordered
-      .filter((entry) => entry.kind === "tool")
-      .map((entry) => entry.value as SessionViewState["tools"][number]),
+    tools: reconcileSubagentPeriods(
+      ordered.filter((entry) => entry.kind === "tool").map((entry) => entry.value as ToolView),
+    ),
     summaries: ordered
       .filter((entry) => entry.kind === "summary")
       .map((entry) => entry.value as SessionViewState["summaries"][number]),
@@ -286,7 +334,7 @@ function SessionWorkPage({
   const [commands, setCommands] = useState<SkillCommandDto[]>([]);
   const [tree, setTree] = useState<SessionTreeDto | null>(null);
   const [renameInitialName, setRenameInitialName] = useState<string | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyDialog, setHistoryDialog] = useState<{ idleFor?: SessionViewState } | null>(null);
   const [statisticsOpen, setStatisticsOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [contextSignal, setContextSignal] = useState(0);
@@ -386,7 +434,7 @@ function SessionWorkPage({
         setCommands([]);
         setTree(null);
         setRenameInitialName(null);
-        setHistoryOpen(false);
+        setHistoryDialog(null);
         setStatisticsOpen(false);
         setContextOpen(false);
         setCommandError(null);
@@ -503,9 +551,12 @@ function SessionWorkPage({
   }, []);
   const handleSupervisorEvent = useCallback((event: SubagentSupervisorEventDto) => {
     const admittedQueue = pendingSupervisorEvents.current;
-    const invocationKey = temporarySubagentTabKey(event.ownerSessionId, event.toolCallId);
-    childSessionByInvocation.current.set(invocationKey, event.childSessionId);
-    const childSessionId = childSessionByInvocation.current.get(invocationKey) ?? event.childSessionId;
+    const invocationKey = event.launchId;
+    const childSessionId = event.childSessionId;
+    childSessionByInvocation.current.set(
+      temporarySubagentTabKey(event.ownerSessionId, event.toolCallId),
+      childSessionId,
+    );
     const rootSessionId = parentOwner.current.id;
 
     if (event.ownerSessionId !== rootSessionId) {
@@ -535,12 +586,7 @@ function SessionWorkPage({
       if (event.ownerSessionId !== rootSessionId) {
         const ownerView = next[event.ownerSessionId] ?? { ...emptyView };
         const updated = reduceSubagentSupervisorEvent(ownerView, event);
-        const hasMatchingTool = ownerView.tools.some(
-          (tool) =>
-            tool.name === "subagent" &&
-            (tool.toolCallId ?? tool.key) === event.toolCallId &&
-            (tool.ownerSessionId === undefined || tool.ownerSessionId === event.ownerSessionId),
-        );
+        const hasMatchingTool = ownerView.tools.some((tool) => sameSubagentPeriod(tool, event));
         if (updated === ownerView && !hasMatchingTool) {
           const pending = pendingSupervisorEvents.current.get(invocationKey);
           if (!pending || pending.status === "working") pendingSupervisorEvents.current.set(invocationKey, event);
@@ -624,14 +670,19 @@ function SessionWorkPage({
   const statusText = connection.deleted ? null : (commandError ?? connection.notice);
   const accepting = connection.accepting;
   const pendingOutput = connection.pendingOutput;
-  const treeBusy =
+  const visibleTreeWork =
     accepting ||
     pendingOutput ||
-    status === "running" ||
     sessionView.isStreaming ||
     sessionView.compactionState !== "idle" ||
+    backgroundTasks.some((task) => task.status === "running") ||
     tabsState.tabs.some((tab) => tab.running) ||
     tabsState.hiddenRunningToolCalls.length > 0;
+  const treeBusy = visibleTreeWork || (status === "running" && historyDialog?.idleFor !== sessionView);
+  const historyCheck =
+    status === "running" && !visibleTreeWork && sessionView.tools.some((tool) => tool.supervised && tool.done)
+      ? sessionView
+      : undefined;
 
   useEffect(() => {
     tabsStateRef.current = tabsState;
@@ -733,10 +784,28 @@ function SessionWorkPage({
   }, [hydrationRevision, refreshCommands, runtimeConfigurationGeneration, sessionId]);
 
   const refreshTree = useCallback(
-    async (complete = false) => {
+    async (complete = false, checkIdleFor?: SessionViewState) => {
       const owner = parentOwner.current;
       if (owner.deleted) return;
       const request = ++treeRequest.current;
+      // agent_settled ends root streaming, but aggregate activity can lag the
+      // final child report. Verify on explicit History open only: a pending
+      // delivery may still own work. Never rehydrate over newer stream data.
+      if (checkIdleFor) {
+        void getSnapshot(sessionId)
+          .then(({ session }) => {
+            if (
+              parentOwner.current === owner &&
+              treeRequest.current === request &&
+              session.id === sessionId &&
+              session.status === "ready" &&
+              !session.isStreaming
+            ) {
+              setHistoryDialog((dialog) => dialog && { idleFor: checkIdleFor });
+            }
+          })
+          .catch(() => {});
+      }
       try {
         const tree = await (complete ? getSessionTree(sessionId, false) : getSessionTree(sessionId));
         if (parentOwner.current === owner && treeRequest.current === request) setTree(tree);
@@ -837,7 +906,7 @@ function SessionWorkPage({
             .find((source) => source.ownerSessionId === tab.ownerSessionId)
             ?.tools.find(
               (candidate) =>
-                (candidate.toolCallId ?? candidate.key) === tab.toolCallId &&
+                candidate.key === tab.toolCallId &&
                 (candidate.ownerSessionId ?? tab.ownerSessionId) === tab.ownerSessionId &&
                 (candidate.step === tab.step || (tab.step === undefined && tab.sessionId === undefined)),
             )
@@ -845,11 +914,7 @@ function SessionWorkPage({
             .flatMap((source) => source.tools.map((tool) => ({ source, tool })))
             .find(
               ({ source, tool }) =>
-                temporarySubagentTabKey(
-                  tool.ownerSessionId ?? source.ownerSessionId,
-                  tool.toolCallId ?? tool.key,
-                  tool.step,
-                ) === current,
+                temporarySubagentTabKey(tool.ownerSessionId ?? source.ownerSessionId, tool.key, tool.step) === current,
             )?.tool;
       return tool?.sessionId ? `session:${tool.sessionId}` : current;
     });
@@ -1046,6 +1111,7 @@ function SessionWorkPage({
 
       const owner = parentOwner.current;
       const startRevision = childRevisions.current.get(childId) ?? 0;
+      const settledAtStart = childWorking.current.get(childId) === false;
       const startRetryRevision = childRetryRevisions.current.get(childId) ?? 0;
       // Include first reads with no live summary in lifecycle invalidation.
       childRetryRevisions.current.set(childId, startRetryRevision);
@@ -1090,12 +1156,9 @@ function SessionWorkPage({
               ...hydrated,
               hydrationRevision: (current[childId]?.hydrationRevision ?? 0) + 1,
             };
+            const hasNewEvents = (childRevisions.current.get(childId) ?? 0) > startRevision;
             let merged = current[childId]
-              ? mergeChildView(
-                  seeded,
-                  current[childId],
-                  !refresh || (childRevisions.current.get(childId) ?? 0) > startRevision,
-                )
+              ? mergeChildView(seeded, current[childId], !refresh || hasNewEvents, settledAtStart && !hasNewEvents)
               : seeded;
             // A transcript delta need not carry retry state. Only a newer retry
             // replacement, reconnect or deactivation outranks this snapshot's metadata.
@@ -1145,9 +1208,7 @@ function SessionWorkPage({
       if (!activity.current.interactive) return;
       const sourceOwnerSessionId = activeChildId ?? sessionId;
       const sourceTools = activeChildId ? (childViews[activeChildId]?.tools ?? []) : sessionView.tools;
-      const tool = sourceTools.find(
-        (candidate) => candidate.name === "subagent" && (candidate.toolCallId ?? candidate.key) === toolCallId,
-      );
+      const tool = sourceTools.find((candidate) => candidate.name === "subagent" && candidate.key === toolCallId);
       if (!tool) return;
       const ownerSessionId = tool.ownerSessionId ?? sourceOwnerSessionId;
       const link =
@@ -1157,20 +1218,17 @@ function SessionWorkPage({
             : tool.sessionLinks?.find((candidate) => candidate.step === tool.step)
           : tool.sessionLinks?.find((candidate) => candidate.step === requestedStep);
       const step = link?.step ?? requestedStep ?? tool.step;
+      const launchId = link?.launchId ?? tool.launchId;
       const childId =
         link?.childSessionId ??
-        childSessionByInvocation.current.get(temporarySubagentTabKey(ownerSessionId, toolCallId)) ??
-        (step === tool.step ? tool.sessionId : undefined);
-      const existingTab = tabsState.tabs.find(
-        (tab) => tab.ownerSessionId === ownerSessionId && tab.toolCallId === toolCallId && tab.step === step,
-      );
+        (step === tool.step ? tool.sessionId : undefined) ??
+        childSessionByInvocation.current.get(temporarySubagentTabKey(ownerSessionId, toolCallId));
+      const matches = (tab: SubagentTabsState["tabs"][number]) =>
+        matchesSubagentTab(tab, ownerSessionId, toolCallId, step, launchId);
+      const existingTab = tabsState.tabs.find(matches);
       setTabsState((current) => {
         let next = current;
-        if (
-          !next.tabs.some(
-            (tab) => tab.ownerSessionId === ownerSessionId && tab.toolCallId === toolCallId && tab.step === step,
-          )
-        ) {
+        if (!next.tabs.some(matches)) {
           next = {
             ...next,
             tabs: [
@@ -1179,6 +1237,7 @@ function SessionWorkPage({
                 key: temporarySubagentTabKey(ownerSessionId, toolCallId, step),
                 ownerSessionId,
                 toolCallId,
+                launchId,
                 agent: link?.agent ?? tool.agentName ?? "subagent",
                 ...((link?.agentId ?? tool.agentId) !== undefined ? { agentId: link?.agentId ?? tool.agentId } : {}),
                 ...(step !== undefined ? { step } : {}),
@@ -1190,7 +1249,7 @@ function SessionWorkPage({
             ],
           };
         }
-        next = retainSubagentTab(next, ownerSessionId, toolCallId, step);
+        next = retainSubagentTab(next, ownerSessionId, toolCallId, step, launchId);
         const summary = subagentSummary(tool, sourceOwnerSessionId, link, childId);
         return summary ? promoteSubagentTab(next, summary) : next;
       });
@@ -1215,22 +1274,21 @@ function SessionWorkPage({
       const ownerView = tab.ownerSessionId === sessionId ? sessionView : childViews[tab.ownerSessionId];
       const tool = ownerView?.tools.find(
         (candidate) =>
-          (candidate.toolCallId ?? candidate.key) === tab.toolCallId &&
-          (candidate.ownerSessionId ?? tab.ownerSessionId) === tab.ownerSessionId,
+          candidate.key === tab.toolCallId && (candidate.ownerSessionId ?? tab.ownerSessionId) === tab.ownerSessionId,
       );
       const link = tool?.sessionLinks?.find(
         (candidate) =>
           candidate.ownerSessionId === tab.ownerSessionId &&
-          candidate.toolCallId === tab.toolCallId &&
+          candidate.toolCallId === (tool.toolCallId ?? tool.key) &&
           candidate.step === tab.step,
       );
       const childId =
         tab.sessionId ??
         link?.childSessionId ??
-        childSessionByInvocation.current.get(temporarySubagentTabKey(tab.ownerSessionId, tab.toolCallId)) ??
-        (tool && tool.step === tab.step ? tool.sessionId : undefined);
+        (tool && tool.step === tab.step ? tool.sessionId : undefined) ??
+        childSessionByInvocation.current.get(temporarySubagentTabKey(tab.ownerSessionId, tab.toolCallId));
       setTabsState((current) => {
-        const retained = retainSubagentTab(current, tab.ownerSessionId, tab.toolCallId, tab.step);
+        const retained = retainSubagentTab(current, tab.ownerSessionId, tab.toolCallId, tab.step, tab.launchId);
         const summary = tool ? subagentSummary(tool, tab.ownerSessionId, link, childId) : undefined;
         return summary ? promoteSubagentTab(retained, summary) : retained;
       });
@@ -1473,8 +1531,9 @@ function SessionWorkPage({
         return;
       }
       transcriptRef.current?.scrollToLatest();
-      await connection.send(text);
+      const result = await connection.send(text);
       void refreshTree();
+      return result;
     },
     [connection.send, refreshTree, activity, onOpenSettings],
   );
@@ -1500,8 +1559,8 @@ function SessionWorkPage({
       }
       if (command.name === "history") {
         setHistoryInitialQuery(args);
-        setHistoryOpen(true);
-        void refreshTree(true);
+        setHistoryDialog({});
+        void refreshTree(true, historyCheck);
         return;
       }
       if (command.name === "compact") {
@@ -1516,9 +1575,9 @@ function SessionWorkPage({
         setStatisticsOpen(true);
         return;
       }
-      void send(args ? `/${command.name} ${args}` : `/${command.name}`);
+      return send(args ? `/${command.name} ${args}` : `/${command.name}`);
     },
-    [refreshTree, send, sessionId, sessionView.sessionName, activity, onOpenSettings],
+    [refreshTree, historyCheck, send, sessionId, sessionView.sessionName, activity, onOpenSettings],
   );
 
   const composerCommands = useMemo<SkillCommandDto[]>(
@@ -1750,12 +1809,11 @@ function SessionWorkPage({
                   const childId =
                     tab?.sessionId ??
                     (tab
-                      ? (childSessionByInvocation.current.get(
+                      ? (ownerView?.tools.find((tool) => tool.key === tab.toolCallId && tool.step === tab.step)
+                          ?.sessionId ??
+                        childSessionByInvocation.current.get(
                           temporarySubagentTabKey(tab.ownerSessionId, tab.toolCallId),
-                        ) ??
-                        ownerView?.tools.find(
-                          (tool) => (tool.toolCallId ?? tool.key) === tab.toolCallId && tool.step === tab.step,
-                        )?.sessionId)
+                        ))
                       : undefined);
                   const task = backgroundTasks.find(
                     (candidate) =>
@@ -1975,12 +2033,12 @@ function SessionWorkPage({
           }}
         />
       ) : null}
-      {historyOpen && tree ? (
+      {historyDialog && tree ? (
         <SessionHistoryDialog
           value={tree}
           busy={treeBusy}
           initialQuery={historyInitialQuery}
-          onClose={() => setHistoryOpen(false)}
+          onClose={() => setHistoryDialog(null)}
           onRestoreDraft={(text) => composerRef.current?.setDraft(text)}
           onNavigate={async (entryId, options) => {
             const result = await connection.navigateTree(entryId, options);

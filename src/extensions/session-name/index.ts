@@ -1,6 +1,7 @@
 import { parseSkillBlock, type InlineExtension } from "@earendil-works/pi-coding-agent";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { AUTO_TITLE_ATTEMPT, AUTO_TITLE_RESULT, normalizeSessionTitle } from "../../runtime/session-title";
+import { isSubagentSessionName } from "../../subagent/session-links";
 
 export interface AutomaticSessionTitleOptions {
   enabled(): boolean;
@@ -20,6 +21,7 @@ export function createSessionNameExtension(automatic?: AutomaticSessionTitleOpti
     pi.registerCommand("name", {
       description: "Set the session display name (/name <name>; bare /name clears)",
       handler: async (args) => {
+        if (isSubagentSessionName(args.trim())) throw new Error("This session name prefix is reserved for subagents.");
         pi.setSessionName(args.trim());
       },
     });
@@ -65,7 +67,7 @@ export function createSessionNameExtension(automatic?: AutomaticSessionTitleOpti
           pi.appendEntry(AUTO_TITLE_RESULT, { provider: result.provider, model: result.model, usage: result.usage });
           if (signal.aborted || !automatic.enabled() || hasNameEntry() || result.stopReason !== "stop") return;
           const title = normalizeSessionTitle(result.content.filter((part) => part.type === "text").map((part) => part.text).join(""));
-          if (title) pi.setSessionName(title);
+          if (title && !isSubagentSessionName(title)) pi.setSessionName(title);
         } catch {
           // Optional metadata failure must not affect the research conversation.
         } finally {

@@ -90,6 +90,7 @@ class BrowserEvents {
           this.ready = true;
           for (const id of this.listeners.keys()) this.add(id);
         } else if (data?.type === "ping") port.postMessage({ type: "pong" });
+        else if (data?.type === "capacity") this.startFallback();
         else if (data?.type === "disconnected") {
           this.disconnect();
           for (const listener of this.listeners.values()) reportError(listener);

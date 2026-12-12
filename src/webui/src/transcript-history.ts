@@ -1,5 +1,11 @@
 import type { TranscriptPageDto } from "../../web/contracts";
-import { fromSnapshot, type SessionViewState } from "./session-reducer";
+import {
+  fromSnapshot,
+  reconcileSubagentPeriods,
+  reserveToolKey,
+  type SessionViewState,
+  type ToolView,
+} from "./session-reducer";
 
 /** New rows can still be estimated when the visible range index changes. The
  * header inset is part of the reading fold, like OpenCode V2's scrollMargin. */
@@ -34,26 +40,51 @@ export function prependTranscriptPage(
   const messageIds = new Set(state.messages.map((row) => row.entryId ?? row.key));
   const summaryIds = new Set(state.summaries.map((row) => row.entryId));
   const completionIds = new Set(state.completions.map((row) => row.key));
-  const tools = new Map(state.tools.map((tool) => [tool.toolCallId ?? tool.key, tool]));
+  // Only the final assistant batch can straddle the cut. Completed calls in
+  // distinct entries must never collapse just because a provider reused an ID.
+  const boundary = page.timeline.findLast(
+    (entry) => entry.kind === "message" && (entry.message.role === "assistant" || entry.message.role === "user"),
+  );
+  const tools = [...state.tools];
+  const keys = new Set(tools.map((tool) => tool.key));
+  const call = (tool: ToolView) => JSON.stringify([tool.callEntryId, tool.toolCallId, tool.name]);
+  const seenCalls = new Set(tools.filter((tool) => tool.callEntryId).map(call));
+  const seenResults = new Set(tools.map((tool) => tool.resultEntryId));
   for (const old of older.tools) {
-    const id = old.toolCallId ?? old.key;
-    const current = tools.get(id);
-    tools.set(
-      id,
-      current
-        ? {
-            ...old,
-            ...current,
-            args: current.args ?? old.args,
-            agentName: current.agentName ?? old.agentName,
-            skillName: current.skillName ?? old.skillName,
-            callEntryId: current.callEntryId ?? old.callEntryId,
-            resultEntryId: current.resultEntryId ?? old.resultEntryId,
-            apiUsage: current.apiUsage ?? old.apiUsage,
-            order: current.callEntryId ? current.order : old.order + offset,
-          }
-        : { ...old, order: old.order + offset },
-    );
+    // Ignore synthetic working placeholders from the older page and exact replays.
+    const entry = old.callEntryId ?? old.resultEntryId;
+    if (
+      !entry ||
+      (old.callEntryId && seenCalls.has(call(old))) ||
+      (old.resultEntryId && seenResults.has(old.resultEntryId))
+    )
+      continue;
+    const split = old.callEntryId === boundary?.entryId && !old.resultEntryId && old.toolCallId;
+    const index =
+      split || old.launchId
+        ? tools.findIndex((tool) => {
+            if (tool.callEntryId || tool.toolCallId !== old.toolCallId || tool.name !== old.name) return false;
+            if (!tool.resultEntryId) return !!tool.summaryOnly && !!old.launchId && tool.launchId === old.launchId;
+            return !!split;
+          })
+        : -1;
+    const current = tools[index];
+    if (current) {
+      tools[index] = {
+        ...current,
+        summaryOnly: undefined,
+        args: current.args ?? old.args,
+        agentName: current.agentName ?? old.agentName,
+        skillName: current.skillName ?? old.skillName,
+        taskDescription: current.taskDescription ?? old.taskDescription,
+        callEntryId: old.callEntryId,
+        resultEntryId: current.resultEntryId ?? old.resultEntryId,
+        apiUsage: current.apiUsage ?? old.apiUsage,
+        order: old.order + offset,
+      };
+    } else {
+      tools.push({ ...old, key: reserveToolKey(keys, old.key, entry), order: old.order + offset });
+    }
   }
   const usageIds = new Set((state.inlineUsage ?? []).map((record) => record.id));
   return {
@@ -64,7 +95,7 @@ export function prependTranscriptPage(
         .map((row) => ({ ...row, order: row.order + offset })),
       ...state.messages,
     ],
-    tools: [...tools.values()].sort((a, b) => a.order - b.order),
+    tools: reconcileSubagentPeriods(tools.sort((a, b) => a.order - b.order)),
     summaries: [
       ...older.summaries
         .filter((row) => !summaryIds.has(row.entryId))

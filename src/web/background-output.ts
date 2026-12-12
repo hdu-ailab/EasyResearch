@@ -1,7 +1,7 @@
 import { watch as nativeWatch } from "node:fs";
 import { basename } from "node:path";
 import type { BackgroundOutputChangedEvent, ShellOutputDto } from "../background/contracts";
-import { isShellTaskId, ShellOutputError, ShellOutputReader } from "../background/shell/output";
+import { isShellTaskId, ShellOutputError, ShellOutputStore } from "../background/shell/output";
 import type { WatchImplementation } from "./file-watcher";
 export { ShellOutputError as BackgroundOutputError } from "../background/shell/output";
 export interface BackgroundOutputOptions {
@@ -19,11 +19,12 @@ interface OutputWatch {
   timer?: ReturnType<typeof setTimeout>;
 }
 export class BackgroundOutputService {
-  private readonly reader: ShellOutputReader;
+  private readonly reader: ShellOutputStore;
   private readonly leases = new Map<string, OutputLease>();
   private readonly watches = new Map<string, OutputWatch>();
   private closed = false;
-  constructor(private readonly options: BackgroundOutputOptions) { this.reader = new ShellOutputReader(options.agentDir); }
+  constructor(private readonly options: BackgroundOutputOptions) { this.reader = new ShellOutputStore(options.agentDir); }
+  removeDeleted(ids: readonly string[]): void { this.reader.removeDeleted(ids); }
   private async authorize(root: string) {
     if (this.closed) throw new ShellOutputError();
     if (!await this.options.isKnownRoot(root) || this.closed) throw new ShellOutputError();

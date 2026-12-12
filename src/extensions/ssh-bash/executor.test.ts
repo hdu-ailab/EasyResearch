@@ -212,6 +212,20 @@ describe("ssh2 command executor", () => {
     expect(client.destroyed).toBe(true);
   });
 
+  it("does not report success when a streaming SSH channel closes without status or signal", async () => {
+    const client = new FakeClient();
+    const output: Buffer[] = [];
+    client.exec = (_, callback) => {
+      callback(undefined, client.stream);
+      client.stream.emit("data", Buffer.from("partial"));
+      client.stream.emit("close", null);
+    };
+    await expect(createSshExecutor({ createClient: () => client })(request({
+      onOutput: (chunk) => output.push(Buffer.from(chunk)),
+    }))).rejects.toThrow(/exit status/i);
+    expect(Buffer.concat(output).toString()).toBe("partial");
+  });
+
   it("treats a close without a numeric remote exit status as failure", async () => {
     const client = new FakeClient();
     client.exec = (command, callback) => {

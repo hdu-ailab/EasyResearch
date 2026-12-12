@@ -2,17 +2,19 @@
 
 EasyResearch Desktop runs the same EasyResearch backend and Web interface as the npm CLI. It embeds the matching native EasyResearch executable, so Node and Bun are not required at runtime.
 
-## 0.1.30 highlights
+## 0.1.31 highlights
 
-- The OpenAI and Codex model catalogs now include **GPT-6.3 Astra**. Availability depends on your account.
-- Google AI Ultra subscribers can select **Google AI Ultra plan** in Providers to sign in with Google and use Gemini.
-- The new dolphin icon appears in browser tabs, desktop apps and installers. The browser and tray icons adapt to light and dark themes.
+- **Recover unsent messages.** When a message is rejected, the composer restores your draft and its file and Skill references. If you have started another message, you can recover the earlier draft separately.
+- **More reliable sessions.** First commands work in new projects. Renaming a session no longer needs a connected model or moves a running command to the background. A subagent changing roles no longer blocks history deletion.
+- **Accurate activity and usage.** Tool results stay with the right call across turns and reloads. Statistics include cache warming and extension usage. Models that require reasoning show a supported level.
+- **Background tasks and settings.** SSH reports an error if completion cannot be confirmed. Restart recovery, multi-tab connections and long timeouts are more reliable. Adding an agent no longer overwrites an existing definition.
 
-## 0.1.30 更新
+## 0.1.31 更新
 
-- OpenAI 和 Codex 的模型列表新增 **GPT-6.3 Astra**，实际可用性取决于账号权限。
-- Google AI Ultra 订阅用户可在提供商列表选择 **Google AI Ultra plan**，通过 Google 账号登录使用 Gemini。
-- 浏览器标签页、桌面应用和安装包换用新版海豚图标，标签页和托盘图标可随浅色、深色主题切换。
+- **恢复未发送的消息。** 消息被拒收后，输入框会恢复草稿及文件、技能引用。如果已经开始写下一条消息，可以单独恢复之前的草稿。
+- **会话操作更可靠。** 修复新项目首次执行扩展命令失败的问题。会话改名无需连接模型，也不会把运行中的命令转入后台。子智能体切换角色后，仍可正常删除历史记录。
+- **工具结果和用量更准确。** 跨轮调用和刷新后，工具输出与对应命令保持一致。统计纳入缓存预热和扩展用量，必须开启推理的模型会显示支持的思考强度。
+- **后台任务与设置。** SSH 无法确认命令是否完成时会报告错误。改进重启恢复、多标签页连接和长超时处理，防止添加智能体时覆盖已有定义。
 
 ## Downloads
 
@@ -24,7 +26,7 @@ EasyResearch Desktop runs the same EasyResearch backend and Web interface as the
 For Linux ARM64, replace the version below with the downloaded release:
 
 ```bash
-version=0.1.30
+version=0.1.31
 chmod +x "EasyResearch-${version}-linux-arm64.AppImage"
 "./EasyResearch-${version}-linux-arm64.AppImage"
 ```
@@ -32,7 +34,7 @@ chmod +x "EasyResearch-${version}-linux-arm64.AppImage"
 Or install the Debian/Ubuntu package and open EasyResearch from the applications menu:
 
 ```bash
-version=0.1.30
+version=0.1.31
 sudo apt install "./EasyResearch-${version}-linux-arm64.deb"
 ```
 

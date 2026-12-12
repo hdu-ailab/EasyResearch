@@ -4,7 +4,10 @@ import type { ToolView } from "./session-reducer";
 export interface SubagentTabState {
   key: string;
   ownerSessionId: string;
+  /** View-local invocation key; the native ID alone can recur in a later turn. */
   toolCallId: string;
+  /** Acknowledged busy period, shared by running follow-ups and stable across hydration. */
+  launchId?: string;
   agent: string;
   step?: number;
   sessionId?: string;
@@ -22,8 +25,13 @@ export interface SubagentTabsState {
   hiddenRunningToolCalls: string[];
 }
 
-function invocationKey(ownerSessionId: string, toolCallId: string, step?: number): string {
+function invocationKey(ownerSessionId: string, toolCallId: string, step?: number, launchId?: string): string {
+  if (launchId && step === undefined) return `launch:${encodeURIComponent(ownerSessionId)}:${launchId}`;
   return JSON.stringify(step === undefined ? [ownerSessionId, toolCallId] : [ownerSessionId, toolCallId, step]);
+}
+
+function tabIdentity(tab: SubagentTabState): string {
+  return invocationKey(tab.ownerSessionId, tab.toolCallId, tab.step, tab.launchId);
 }
 
 export function temporarySubagentTabKey(ownerSessionId: string, toolCallId: string, step?: number): string {
@@ -32,17 +40,16 @@ export function temporarySubagentTabKey(ownerSessionId: string, toolCallId: stri
   return step === undefined ? `tool:${owner}:${tool}` : `tool:${owner}:${tool}:${step}`;
 }
 
-function sameInvocation(
-  tab: Pick<SubagentTabState, "ownerSessionId" | "toolCallId" | "step">,
+export function matchesSubagentTab(
+  tab: SubagentTabState,
   ownerSessionId: string,
   toolCallId: string,
   step?: number,
+  launchId?: string,
 ): boolean {
-  return tab.ownerSessionId === ownerSessionId && tab.toolCallId === toolCallId && tab.step === step;
-}
-
-function toolCallIdOf(tool: ToolView): string {
-  return tool.toolCallId ?? tool.key;
+  if (tab.ownerSessionId !== ownerSessionId || tab.step !== step) return false;
+  if (step === undefined && launchId && tab.launchId) return tab.launchId === launchId;
+  return tab.toolCallId === toolCallId;
 }
 
 function ownerSessionIdOf(tool: ToolView, fallbackOwnerSessionId: string): string {
@@ -70,6 +77,8 @@ function updateTabFromTool(tab: SubagentTabState, tool: ToolView, step = tool.st
   return withStep(
     {
       ...tab,
+      toolCallId: tool.key,
+      launchId: tool.launchId,
       agent: tool.agentName ?? tab.agent,
       awaitingRetry: tool.llmRecovery?.status === "available",
       ...(tool.agentId !== undefined ? { agentId: tool.agentId } : {}),
@@ -85,37 +94,49 @@ export function syncRunningSubagentTabs(
   fallbackOwnerSessionId: string,
 ): SubagentTabsState {
   const subagents = tools.filter((tool) => tool.name === "subagent");
-  const byInvocation = new Map(
-    subagents.map((tool) => [
-      invocationKey(ownerSessionIdOf(tool, fallbackOwnerSessionId), toolCallIdOf(tool), tool.step),
-      tool,
-    ]),
-  );
-  const hiddenRunningToolCalls = state.hiddenRunningToolCalls.filter((key) => {
+  const byInvocation = new Map<string, ToolView>();
+  const identity = (tool: ToolView) =>
+    invocationKey(ownerSessionIdOf(tool, fallbackOwnerSessionId), tool.key, tool.step, tool.launchId);
+  for (const tool of subagents) {
+    const owner = ownerSessionIdOf(tool, fallbackOwnerSessionId);
+    // The row alias bridges a pending tab to its first acknowledgement.
+    byInvocation.set(invocationKey(owner, tool.key, tool.step), tool);
+    const period = identity(tool);
+    if (!byInvocation.has(period)) byInvocation.set(period, tool);
+  }
+  const ownerPrefix = `launch:${encodeURIComponent(fallbackOwnerSessionId)}:`;
+  const hidden = new Set<string>();
+  for (const key of state.hiddenRunningToolCalls) {
     const tool = byInvocation.get(key);
-    return !tool || (!isSupervisorTerminal(tool) && !isUnmappedLaunchFailure(tool));
-  });
-  const hidden = new Set(hiddenRunningToolCalls);
+    if (!tool) {
+      if (!key.startsWith(ownerPrefix)) hidden.add(key);
+    } else if (!isSupervisorTerminal(tool) && !isUnmappedLaunchFailure(tool)) {
+      hidden.add(identity(tool));
+    }
+  }
 
-  const tabs = state.tabs.flatMap((tab) => {
-    let tool = byInvocation.get(invocationKey(tab.ownerSessionId, tab.toolCallId, tab.step));
+  const updated = state.tabs.flatMap((tab) => {
+    let tool = byInvocation.get(tabIdentity(tab));
     let migratedFirstStep = false;
-    if (!tool && tab.step === undefined && !tab.sessionId) {
+    if (!tool && !tab.launchId && tab.step === undefined && !tab.sessionId) {
       const sameTool = subagents.filter(
         (candidate) =>
           ownerSessionIdOf(candidate, fallbackOwnerSessionId) === tab.ownerSessionId &&
-          toolCallIdOf(candidate) === tab.toolCallId,
+          candidate.key === tab.toolCallId,
       );
       if (sameTool.length === 1) {
         tool = sameTool[0];
         migratedFirstStep = tool?.step !== undefined;
       }
     }
-    if (!tool) return [tab];
+    if (!tool) {
+      // Active launches outside the transcript window have summary placeholders.
+      if (!tab.launchId || tab.ownerSessionId !== fallbackOwnerSessionId || !tab.running) return [tab];
+      return tab.retained ? [{ ...tab, running: false, awaitingRetry: false }] : [];
+    }
 
     const ownerSessionId = ownerSessionIdOf(tool, fallbackOwnerSessionId);
-    const toolCallId = toolCallIdOf(tool);
-    const key = invocationKey(ownerSessionId, toolCallId, tool.step);
+    const toolCallId = tool.key;
     if (isUnmappedLaunchFailure(tool)) return [];
     if (isSupervisorTerminal(tool)) {
       if (!tab.retained || (!tab.sessionId && !tool.sessionId)) return [];
@@ -128,7 +149,7 @@ export function syncRunningSubagentTabs(
       ];
     }
     if (!isWorking(tool)) return [updateTabFromTool(tab, tool)];
-    if (hidden.has(key)) return [];
+    if (hidden.has(identity(tool))) return [];
     return [
       {
         ...updateTabFromTool(tab, tool),
@@ -142,17 +163,25 @@ export function syncRunningSubagentTabs(
     ];
   });
 
-  const represented = new Set(tabs.map((tab) => invocationKey(tab.ownerSessionId, tab.toolCallId, tab.step)));
+  // Two provisional rows can resolve to the same job. Keep the tab that the
+  // user retained, including its UUID, instead of exposing a second Stop action.
+  const represented = new Map<string, SubagentTabState>();
+  for (const tab of updated) {
+    const key = tabIdentity(tab);
+    const prior = represented.get(key);
+    if (!prior || (tab.retained && !prior.retained)) represented.set(key, tab);
+  }
   for (const tool of subagents) {
     if (!isWorking(tool)) continue;
     const ownerSessionId = ownerSessionIdOf(tool, fallbackOwnerSessionId);
-    const toolCallId = toolCallIdOf(tool);
-    const key = invocationKey(ownerSessionId, toolCallId, tool.step);
+    const toolCallId = tool.key;
+    const key = identity(tool);
     if (represented.has(key) || hidden.has(key)) continue;
-    tabs.push({
+    represented.set(key, {
       key: temporarySubagentTabKey(ownerSessionId, toolCallId, tool.step),
       ownerSessionId,
       toolCallId,
+      launchId: tool.launchId,
       agent: tool.agentName ?? "subagent",
       ...(tool.agentId !== undefined ? { agentId: tool.agentId } : {}),
       ...(tool.step !== undefined ? { step: tool.step } : {}),
@@ -164,7 +193,7 @@ export function syncRunningSubagentTabs(
     });
   }
 
-  return { tabs, hiddenRunningToolCalls };
+  return { tabs: [...represented.values()], hiddenRunningToolCalls: [...hidden] };
 }
 
 export function retainSubagentTab(
@@ -172,19 +201,24 @@ export function retainSubagentTab(
   ownerSessionId: string,
   toolCallId: string,
   step?: number,
+  launchId?: string,
 ): SubagentTabsState {
-  const key = invocationKey(ownerSessionId, toolCallId, step);
+  const match = state.tabs.find((tab) => matchesSubagentTab(tab, ownerSessionId, toolCallId, step, launchId));
+  if (!match) return state;
+  const key = tabIdentity(match);
   return {
-    tabs: state.tabs.map((tab) =>
-      sameInvocation(tab, ownerSessionId, toolCallId, step) ? { ...tab, retained: true } : tab,
-    ),
+    tabs: state.tabs.map((tab) => (tab === match ? { ...tab, retained: true } : tab)),
     hiddenRunningToolCalls: state.hiddenRunningToolCalls.filter((id) => id !== key),
   };
 }
 
 export function promoteSubagentTab(state: SubagentTabsState, link: SubagentSessionSummaryDto): SubagentTabsState {
   const existingUuid = state.tabs.find((tab) => tab.sessionId === link.childSessionId);
-  const matched = state.tabs.find((tab) => sameInvocation(tab, link.ownerSessionId, link.toolCallId, link.step));
+  const matched = state.tabs.find(
+    (tab) =>
+      matchesSubagentTab(tab, link.ownerSessionId, link.toolCallId, link.step, link.launchId) &&
+      (!tab.sessionId || tab.sessionId === link.childSessionId),
+  );
   if (existingUuid) {
     if (!matched) return state;
     return {
@@ -197,7 +231,8 @@ export function promoteSubagentTab(state: SubagentTabsState, link: SubagentSessi
             {
               ...existingUuid,
               ownerSessionId: link.ownerSessionId,
-              toolCallId: link.toolCallId,
+              toolCallId: matched.toolCallId,
+              launchId: link.launchId ?? matched.launchId,
               agent: link.agent,
               ...(link.agentId !== undefined ? { agentId: link.agentId } : {}),
               retained: true,
@@ -223,6 +258,7 @@ export function promoteSubagentTab(state: SubagentTabsState, link: SubagentSessi
               key: `session:${link.childSessionId}`,
               sessionId: link.childSessionId,
               ownerSessionId: link.ownerSessionId,
+              launchId: link.launchId ?? tab.launchId,
               agent: link.agent,
               ...(link.agentId !== undefined ? { agentId: link.agentId } : {}),
               running: link.status === "working",
@@ -243,12 +279,7 @@ export function closeSubagentTab(state: SubagentTabsState, key: string): Subagen
   return {
     tabs: state.tabs.filter((tab) => tab.key !== key),
     hiddenRunningToolCalls: closed.running
-      ? [
-          ...new Set([
-            ...state.hiddenRunningToolCalls,
-            invocationKey(closed.ownerSessionId, closed.toolCallId, closed.step),
-          ]),
-        ]
+      ? [...new Set([...state.hiddenRunningToolCalls, tabIdentity(closed)])]
       : state.hiddenRunningToolCalls,
   };
 }

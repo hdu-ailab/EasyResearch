@@ -111,6 +111,22 @@ const BUILTIN_ALIASES: Record<string, string> = {
   [RESEARCH_ASSISTANT_AGENT]: "Research Assistant",
 };
 const BUILTIN_ORDER = [RESEARCH_ASSISTANT_AGENT, "search", "experiment", "writing", "figures", "review"];
+const BUILTIN_FILENAMES = [...BUILTIN_ORDER, ...Object.values(BUILTIN_ALIASES)];
+
+export function isReservedAgentName(name: string): boolean {
+  return BUILTIN_FILENAMES.some(stem => stem.toLowerCase() === name.toLowerCase());
+}
+
+/** Shared by external file discovery and the Settings editor. */
+export function invalidAgentField(frontmatter: Record<string, unknown>): string | undefined {
+  if (frontmatter.description !== undefined && typeof frontmatter.description !== "string") return "description";
+  if (frontmatter.enable !== undefined && typeof frontmatter.enable !== "boolean") return "enable";
+  for (const field of ["tools", "skills", "subagents"]) {
+    const value = frontmatter[field];
+    if (value === undefined || (field !== "subagents" && value === null)) continue;
+    if (!Array.isArray(value) || value.some(item => typeof item !== "string" || !item.trim())) return field;
+  }
+}
 
 export interface DiscoveryOptions {
   agentDir?: string;
@@ -153,7 +169,7 @@ function parseAgentFile(
     const content = readFileSync(filePath, "utf8");
     const parsed = parseFrontmatter<Record<string, unknown>>(content);
     const frontmatter = parsed.frontmatter ?? {};
-    if (typeof frontmatter.name !== "string" || !frontmatter.name.trim()) {
+    if (typeof frontmatter.name !== "string" || !frontmatter.name.trim() || invalidAgentField(frontmatter)) {
       return { diagnostic: invalidDefinitionDiagnostic(name, source, filePath) };
     }
     const tools = configuredCapabilityList(frontmatter.tools);
@@ -253,12 +269,12 @@ export async function loadAgentCatalog(options: DiscoveryOptions = {}): Promise<
     const definition = loadBuiltin(options, name, parseFrontmatter, diagnostics);
     if (definition) definitions.push(definition);
   }
-  const builtinNames = new Set(BUILTIN_ORDER);
+  const builtinNames = new Set(BUILTIN_FILENAMES);
   const customNames = new Set<string>();
   for (const directory of sourcePriority(options).map(({ directory }) => directory)) {
     for (const file of mdNames(directory)) {
       const stem = file.slice(0, -3);
-      if (!builtinNames.has(stem) && !Object.values(BUILTIN_ALIASES).includes(stem)) customNames.add(stem);
+      if (!builtinNames.has(stem)) customNames.add(stem);
     }
   }
   for (const name of [...customNames].sort((a, b) => a.localeCompare(b))) {

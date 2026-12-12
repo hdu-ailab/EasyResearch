@@ -29,6 +29,7 @@ import { ownedSubagentJournal } from "./ownership";
 export interface CoordinatorSessionManager {
   getSessionId(): string;
   getSessionFile(): string | undefined;
+  getCwd?(): string;
   getEntries(): unknown[];
   appendCustomEntry(customType: string, data?: unknown): string;
 }
@@ -390,7 +391,7 @@ export class SubagentCoordinator {
   }
 
   recordPreMaterializationFailure(reservation: Pick<ReservedDispatch, "launchId">, error: unknown): void {
-    if (!this.mayFinalizeReservation(reservation.launchId)) return;
+    if (!this.mayFinalizeReservation(reservation.launchId) || this.journal().jobs.get(reservation.launchId)?.backgroundResult) return;
     this.append({
       kind: "pre_materialization_failed",
       launchId: reservation.launchId,

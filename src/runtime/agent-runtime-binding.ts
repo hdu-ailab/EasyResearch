@@ -582,7 +582,8 @@ export function createAgentRuntimeBinding(options: AgentRuntimeBindingOptions): 
       return modelRuntimes.runtime;
     },
     thinking() {
-      return requireApplied().thinking;
+      const applied = requireApplied();
+      return session?.thinkingLevel ?? applied.thinking;
     },
     providerTimeoutSettings() {
       const policy = requireApplied().providerTimeoutSettings;

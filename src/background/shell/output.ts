@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isUtf8 } from "node:buffer";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type Stats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync, unlinkSync, type Stats } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ShellOutputDto } from "../contracts";
 
@@ -16,10 +16,12 @@ export interface OwnedShellOutput { metadata: OutputMetadata; directory: string;
 
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const identity = (stat: Stats) => `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+const unchanged = (current: Stats, before: Stats) => current.isFile() && current.nlink === 1
+  && identity(current) === identity(before) && current.ctimeMs === before.ctimeMs && current.size === before.size;
 
-/** Read-only access to the manager's durable records; never creates an Agent or
+/** Access to the manager's durable records; never creates an Agent or
  * accepts a caller/record-selected file path. Every descendant is link-checked. */
-export class ShellOutputReader {
+export class ShellOutputStore {
   private readonly base: string;
   private readonly logicalBase: string;
   constructor(agentDir: string) {
@@ -51,22 +53,25 @@ export class ShellOutputReader {
       return { fd, stat, directory };
     } catch (error) { closeSync(fd); throw error; }
   }
-  record(root: string, id: string): OwnedShellOutput {
+  private readJson(root: string, name: string) {
+    const { fd, stat, directory } = this.open(root, name);
+    try {
+      if (stat.size > 1_048_576) throw new ShellOutputError();
+      const bytes = Buffer.alloc(stat.size);
+      let count = 0;
+      while (count < bytes.length) {
+        const read = readSync(fd, bytes, count, bytes.length - count, count);
+        if (!read) throw new ShellOutputError();
+        count += read;
+      }
+      const value: unknown = JSON.parse(bytes.toString("utf8"));
+      return { stat, directory, value };
+    } finally { closeSync(fd); }
+  }
+  private inspect(root: string, id: string) {
     if (!isShellTaskId(id)) throw new ShellOutputError();
     try {
-      const { fd, stat, directory } = this.open(root, `${id}.json`);
-      let value: unknown;
-      try {
-        if (stat.size > 1_048_576) throw new ShellOutputError();
-        const bytes = Buffer.alloc(stat.size);
-        let count = 0;
-        while (count < bytes.length) {
-          const read = readSync(fd, bytes, count, bytes.length - count, count);
-          if (!read) break;
-          count += read;
-        }
-        value = JSON.parse(bytes.subarray(0, count).toString("utf8"));
-      } finally { closeSync(fd); }
+      const { stat, directory, value } = this.readJson(root, `${id}.json`);
       if (!object(value) || value.version !== 1 || value.id !== id || value.rootSessionID !== root
         || !object(value.owner) || value.owner.rootSessionID !== root
         || value.file !== join(directory.logical, `${id}.out`)
@@ -79,14 +84,68 @@ export class ShellOutputReader {
         || (result.signal !== undefined && (typeof result.signal !== "string" || result.signal.length > 128))
         || (result.timeout !== undefined && typeof result.timeout !== "boolean"))) throw new ShellOutputError();
       const final = result as undefined | { status: OutputMetadata["status"]; exitCode: number | null; signal?: string; timeout?: boolean };
-      return { directory: directory.path, directoryIdentity: directory.identity, file: join(directory.path, `${id}.out`), metadata: {
+      const output: OwnedShellOutput = { directory: directory.path, directoryIdentity: directory.identity, file: join(directory.path, `${id}.out`), metadata: {
         id, sessionID: value.sessionID, command: value.command, startedAt: value.started,
         status: final?.status ?? "running", exitCode: final?.exitCode ?? null,
         ...(value.pid === undefined ? {} : { pid: value.pid as number }),
         ...(final?.signal === undefined ? {} : { signal: final.signal }),
         ...(final?.timeout === undefined ? {} : { timeout: final.timeout }),
       } };
+      return { output, value, stat, directory };
     } catch { throw new ShellOutputError(); }
+  }
+  record(root: string, id: string): OwnedShellOutput {
+    return this.inspect(root, id).output;
+  }
+
+  private removeCapture(root: string, id: string, deleted: ReadonlySet<string>): void {
+    const { output, value, stat, directory } = this.inspect(root, id);
+    if (!deleted.has(output.metadata.sessionID) || output.metadata.status === "running"
+      || value.pending !== false || value.handoff !== undefined) return;
+    const files = new Map<string, Stats>();
+    const capture = lstatSync(output.file, { throwIfNoEntry: false });
+    if (capture) {
+      if (!capture.isFile() || capture.nlink !== 1) return;
+      files.set(output.file, capture);
+    }
+    if (value.worker !== undefined) {
+      if (!object(value.worker) || value.worker.resultPath !== join(directory.logical, `${id}.result`)
+        || typeof value.worker.token !== "string" || !/^[a-f0-9]{64}$/.test(value.worker.token)) return;
+      const receipt = join(directory.path, `${id}.result`);
+      if (lstatSync(receipt, { throwIfNoEntry: false })) {
+        const check = this.readJson(root, `${id}.result`);
+        if (!object(check.value) || check.value.version !== 1 || check.value.token !== value.worker.token) return;
+        files.set(receipt, check.stat);
+      }
+    }
+    const metadata = join(directory.path, `${id}.json`);
+    files.set(metadata, stat);
+    for (const [file, snapshot] of files) {
+      if (this.directory(root).identity !== directory.identity || !unchanged(lstatSync(metadata), stat)
+        || !unchanged(lstatSync(file), snapshot)) return;
+      unlinkSync(file);
+    }
+  }
+
+  /** Best-effort cleanup only after the verified history deletion commits.
+   * Never remove a whole bucket: it may also contain pending or shared work. */
+  removeDeleted(sessionIds: readonly string[]): void {
+    const deleted = new Set(sessionIds);
+    for (const root of deleted) {
+      try {
+        const dir = opendirSync(this.directory(root).path);
+        try {
+          let entry;
+          while ((entry = dir.readSync())) {
+            if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+            const id = entry.name.slice(0, -5);
+            if (!isShellTaskId(id)) continue;
+            try { this.removeCapture(root, id, deleted); }
+            catch { /* Retain unverified or concurrently replaced records. */ }
+          }
+        } finally { dir.closeSync(); }
+      } catch { /* Most histories have no shell directory. */ }
+    }
   }
   read(root: string, id: string, options: { cursor?: number; limit?: number } = {}): ShellOutputDto {
     if ((options.cursor !== undefined && (!Number.isSafeInteger(options.cursor) || options.cursor < 0))

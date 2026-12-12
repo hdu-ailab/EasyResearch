@@ -258,6 +258,8 @@ describe("API response parsers", () => {
 
     expect(parseApiUsageSettings({ showApiUsageDetails: true })).toEqual({ showApiUsageDetails: true });
     expect(parseApiUsageRecord(usageRecord)).toEqual(usageRecord);
+    const standalone = { ...usageRecord, source: "usage", anchor: { kind: "standalone" } };
+    expect(parseApiUsageRecord(standalone)).toEqual(standalone);
     expect(parseApiUsageStatistics(statistics)).toEqual(statistics);
     expect(parseApiUsageChangedEvent({ type: "api_usage_changed", statistics })).toEqual({
       type: "api_usage_changed",

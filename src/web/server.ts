@@ -378,13 +378,20 @@ export async function startServer(options: StartServerOptions): Promise<Server> 
     const projectWatches = configurationProjectWatches;
     const subagentSessions = new SubagentSessionService(historyStore);
     const directories = new DirectoryService();
+    const backgroundOutput = new BackgroundOutputService({
+      agentDir,
+      isKnownRoot: async (id) => activeRegistry.has(id)
+        || toUserSessionSummaries(await SessionManager.listAll(undefined)).some((session) => session.id === id),
+      publish: (id, event) => activeRegistry.publishSessionEvent(id, event),
+    });
+    const onDeleted = (ids: readonly string[]) => backgroundOutput.removeDeleted(ids);
     const workspaces = new WorkspaceService({
       registry: activeRegistry, store: historyStore, sessionsDir: join(agentDir, "sessions"), directories,
-      invalidateUsage: () => subagentSessions.invalidateUsage(),
+      invalidateUsage: () => subagentSessions.invalidateUsage(), onDeleted,
     });
     const historyLifecycle = createSessionHistoryLifecycle({
       registry: activeRegistry, store: historyStore,
-      sessionsDir: join(agentDir, "sessions"), usage: subagentSessions,
+      sessionsDir: join(agentDir, "sessions"), usage: subagentSessions, onDeleted,
     });
     const renameSessions = resolveRenameSessionService({
       isConnected: (id) => Promise.resolve(activeRegistry.has(id)),
@@ -441,12 +448,7 @@ export async function startServer(options: StartServerOptions): Promise<Server> 
       },
       listModels,
       checkForUpdate: () => checkNpmUpdate(packageVersion),
-      backgroundOutput: new BackgroundOutputService({
-        agentDir,
-        isKnownRoot: async (id) => activeRegistry.has(id)
-          || toUserSessionSummaries(await SessionManager.listAll(undefined)).some((session) => session.id === id),
-        publish: (id, event) => activeRegistry.publishSessionEvent(id, event),
-      }),
+      backgroundOutput,
       skillMarketplace: new SkillMarketplace({
         config,
         skillOptions: () => ({ skillPolicy: live.skillPolicy }),

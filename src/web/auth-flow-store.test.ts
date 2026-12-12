@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { createAuthFlowStore } from "./auth-flow-store";
 import type { AuthFlowEventDto } from "./contracts";
 
@@ -17,6 +17,23 @@ const notifyProgress: AuthFlowEventDto = {
 };
 
 describe("auth-flow-store", () => {
+  it("bounds late replay by count and time without evicting an active login", () => {
+    vi.useFakeTimers();
+    try {
+      const store = createAuthFlowStore();
+      store.create("active", new AbortController().signal);
+      for (let index = 0; index < 100; index++) {
+        const id = `flow-${index}`;
+        store.create(id, new AbortController().signal);
+        store.emit(id, notifyInfo);
+        store.terminate(id, { type: "done", credential: { type: "api_key" } });
+      }
+      expect(store.get("flow-0")).toBeUndefined();
+      expect(store.get("flow-99")?.terminalEvent?.type).toBe("done");
+      vi.advanceTimersByTime(30 * 60_000);
+      expect(store.list()).toEqual(["active"]);
+    } finally { vi.useRealTimers(); }
+  });
   it("replays buffered notifies and a pending prompt to a late subscriber", () => {
     const store = createAuthFlowStore();
     store.create("f1", new AbortController().signal);

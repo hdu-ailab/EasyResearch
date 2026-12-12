@@ -40,6 +40,12 @@ describe("session-name extension", () => {
     expect(api.sessionNames).toEqual(["Paper v2"]);
   });
 
+  it("rejects reserved child markers before writing session metadata", async () => {
+    const api = mount();
+    await expect(api.commands[0]!.handler("  easyresearch:search")).rejects.toThrow(/reserved/i);
+    expect(api.sessionNames).toEqual([]);
+  });
+
   it("clears the session name with empty or whitespace-only arguments", async () => {
     const api = mount();
     await api.commands[0]!.handler("");

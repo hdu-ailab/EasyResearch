@@ -198,6 +198,10 @@ export class ConfigFileService {
     }
   }
 
+  async createGlobalResource(path: string, content: string): Promise<unknown> {
+    return this.writeNow({ scope: "global", path, content }, undefined, { exclusive: true });
+  }
+
   async write(input: ConfigWriteInput): Promise<unknown> {
     const storePath = this.nativeStorePath(input);
     if (input.scope === "global" && (
@@ -328,7 +332,7 @@ export class ConfigFileService {
   private async writeNow(
     input: ConfigWriteInput,
     projectContext?: ProjectWriteContext,
-    options: { notify?: boolean; expectedPrevious?: Buffer | null } = {},
+    options: { notify?: boolean; expectedPrevious?: Buffer | null; exclusive?: boolean } = {},
   ): Promise<unknown> {
     const root = projectContext
       ? join(projectContext.canonicalCwd, ".easyresearch")
@@ -349,7 +353,7 @@ export class ConfigFileService {
     if (stableProject) this.assertProjectUnchanged(stableProject);
     fs.mkdirSync(dirname(target), { recursive: true });
     const tempPath = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
-    const previous = fs.existsSync(target)
+    const previous = !options.exclusive && fs.existsSync(target)
       ? { bytes: fs.readFileSync(target), mode: fs.statSync(target).mode }
       : undefined;
     if (options.expectedPrevious !== undefined) {
@@ -360,7 +364,16 @@ export class ConfigFileService {
     try {
       fs.writeFileSync(tempPath, input.content, { mode: 0o600 });
       if (stableProject) this.assertProjectUnchanged(stableProject);
-      fs.renameSync(tempPath, target);
+      if (options.exclusive) {
+        // Publish complete bytes without replacing a file created during validation.
+        try { fs.linkSync(tempPath, target); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+            throw new ConfigServiceError(409, `Resource already exists: ${input.path}`);
+          }
+          throw error;
+        }
+      } else fs.renameSync(tempPath, target);
       persisted = true;
       if (stableProject) {
         try {

@@ -1,5 +1,11 @@
 import type { BackgroundTask } from "../background/contracts";
 import { randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
+import { admitBackgroundInput } from "../background/inbox";
+import { importPi } from "../runtime/pi-import";
+import { readSessionHeader } from "../runtime/session-header";
+import { isSubagentSessionName } from "./session-links";
+import type { InternalSubagentJob } from "./job-journal";
 import type { ReservedDispatch, SubagentCoordinator } from "./coordinator";
 import { RetryableStageSessionCreationError, type StageLaunchHandle, type StageLaunchOptions, type StageSessionLauncher } from "./stage-session";
 import { isThinkingLevel } from "../thinking-levels";
@@ -17,6 +23,16 @@ interface Runtime {
   cleanupPending?: boolean;
   cancellationComplete?: boolean;
   unsubscribe?: () => void;
+}
+
+function verifyShellOwner(path: string | undefined, id: string, cwd: string) {
+  if (!path || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error("Recovered shell owner file is unavailable.");
+  }
+  const header = readSessionHeader(path).value;
+  if (header.type !== "session" || header.id !== id || header.cwd !== cwd) {
+    throw new Error("Recovered shell owner identity changed.");
+  }
 }
 
 /** Reusable native child owners; each durable launch id represents one busy period. */
@@ -271,14 +287,66 @@ export class BackgroundSubagentSupervisor {
     this.deps.changed();
   }
 
+  /** An unavailable Agent cannot run, but its verified journal can still accept
+   * a recovered shell result. Keep it non-waking until an explicit continuation. */
+  private async retainShellResults(childID: string, cwd: string, latest: ReadonlyMap<string, InternalSubagentJob>) {
+    const shell = this.deps.coordinator.getShellService();
+    if (!shell?.hasWork()) return;
+    const subtree = new Set([childID]);
+    for (const id of subtree) {
+      for (const job of latest.values()) if (job.ownerSessionId === id && job.childSessionId) subtree.add(job.childSessionId);
+    }
+    const pi = await importPi();
+    for (const sessionID of subtree) {
+      if (!shell.hasWork(sessionID)) continue;
+      const job = latest.get(sessionID);
+      const path = job?.sessionPath;
+      if (!path || !job.background) throw new Error("Missing recovered shell owner identity.");
+      const root = this.deps.coordinator.getRootSessionManager();
+      const moved = job.background.cwd !== cwd;
+      const open = () => {
+        if (moved) {
+          if (root.getCwd?.() !== cwd) throw new Error("Recovered shell owner has no matching workspace.");
+          verifyShellOwner(root.getSessionFile(), root.getSessionId(), cwd);
+        }
+        verifyShellOwner(path, sessionID, cwd);
+        const manager = pi.SessionManager.open(path);
+        if (manager.getSessionId() !== sessionID || manager.getCwd() !== cwd || manager.getSessionFile() !== path
+          || !isSubagentSessionName(manager.getSessionName())) throw new Error("Recovered shell owner identity changed.");
+        return manager;
+      };
+      open();
+      const detach = shell.attachOwner({ sessionID, cwd, notify: async (notice) => {
+        admitBackgroundInput(open(), { id: notice.id, content: notice.content, customType: "easyresearch:background_result", wake: false });
+      } });
+      await shell.flushNotifications?.(sessionID);
+      if (!shell.hasWork(sessionID)) detach();
+      else if (!shell.tasks().some(task => task.sessionID === sessionID && task.status === "running")) {
+        detach();
+        throw new Error("Cannot persist recovered output for the unavailable subagent.");
+      }
+    }
+  }
+
   async recover(options: { cwd: string; liveConfiguration: StageLaunchOptions["liveConfiguration"]; verifiedPriorOwnerDead: boolean }): Promise<void> {
     if (!options.verifiedPriorOwnerDead) throw new Error("Restart recovery requires verified prior-owner death.");
     const coordinator = this.deps.coordinator;
     await coordinator.prepareBackgroundRecovery(options.cwd, true);
     const allJobs = [...coordinator.ownedJournal().jobs.values()];
+    const latest = new Map(allJobs.filter(job => job.background && job.childSessionId && !job.terminalSuppressed)
+      .map(job => [job.childSessionId!, job]));
+    const shell = coordinator.getShellService();
+    const shellOwners = new Set(shell?.tasks().filter(task => shell.hasWork(task.sessionID)).map(task => task.sessionID));
+    for (const id of shellOwners) {
+      if (id === coordinator.getRootSessionManager().getSessionId()) continue;
+      const owner = latest.get(id);
+      if (!owner?.sessionPath || !owner.background) {
+        throw new Error("Recovered shell owner is not part of this session's verified background history.");
+      }
+    }
     const neededOwners = new Set([
       ...allJobs.filter((job) => job.background && !job.terminalStatus && !job.terminalSuppressed).map((job) => job.ownerSessionId),
-      ...(coordinator.getShellService()?.tasks().filter((task) => coordinator.getShellService()!.hasWork(task.sessionID)).map((task) => task.sessionID) ?? []),
+      ...shellOwners,
       ...coordinator.ownedJournal().pendingBatches.map((batch) => batch.ownerSessionId),
     ]);
     for (let changed = true; changed;) {
@@ -287,19 +355,22 @@ export class BackgroundSubagentSupervisor {
         neededOwners.add(job.ownerSessionId); changed = true;
       }
     }
-    const latest = new Map(allJobs.filter((job) => job.background && job.childSessionId && !job.terminalSuppressed).map((job) => [job.childSessionId!, job]));
     const claims = [...latest.values()].filter((job) => job.ownerSessionId === this.deps.ownerSessionID()
-      && (!job.terminalStatus || neededOwners.has(job.childSessionId!)) && job.backgroundResult?.state !== "cancelled");
+      && (!job.terminalStatus || neededOwners.has(job.childSessionId!)));
     // Charge every sibling before any fast child can publish/wake its parent.
-    const accepted = claims.filter((job) => {
-      if (job.background!.cwd !== options.cwd || !job.childSessionId || !job.sessionPath) return false;
-      return true;
-    });
+    const accepted = claims.filter(job => job.childSessionId && job.sessionPath);
     const agents = await options.liveConfiguration.resolveAgents(options.cwd);
     for (const job of accepted) {
       if (this.runtimes.has(job.childSessionId!)) continue;
+      // Workspace relocation updates only native headers. Do not resume work
+      // admitted at the old cwd. Preserve its outbox under verified new headers.
+      if (job.background!.cwd !== options.cwd) {
+        await this.retainShellResults(job.childSessionId!, options.cwd, latest);
+        continue;
+      }
       const agent = agents.find((candidate) => candidate.name === job.agent && candidate.enabled);
-      if (!agent) {
+      if (!agent || job.backgroundResult?.state === "cancelled") {
+        await this.retainShellResults(job.childSessionId!, options.cwd, latest);
         coordinator.commitBackgroundReport(job.launchId, { state: "error", text: "Subagent is unavailable after restart.", outstanding: [] });
         continue;
       }
@@ -310,6 +381,7 @@ export class BackgroundSubagentSupervisor {
           ...(job.terminalStatus ? { restoreIdle: true } : { resume: true }) });
       } catch (error) {
         if (this.failedStartups.size || [...this.runtimes.values()].some((runtime) => runtime.cleanupPending)) throw error;
+        await this.retainShellResults(job.childSessionId!, options.cwd, latest);
         coordinator.commitBackgroundReport(job.launchId, { state: "error", text: error instanceof Error ? error.message : String(error), outstanding: [] });
       }
     }

@@ -9,6 +9,7 @@ import {
   type CredentialSummary,
 } from "./auth-gateway-logic";
 import { createAuthFlowStore, type AuthFlowStore } from "./auth-flow-store";
+import { scheduleTimeout } from "../runtime/long-timeout";
 import type { AuthFlowEventDto, ModelOptionDto } from "./contracts";
 import type { Logger } from "../runtime/logger";
 
@@ -263,12 +264,12 @@ export function createAuthGateway(
     logger?.info("auth login start", { provider: req.providerId, type: req.type, flowId: req.flowId });
 
     let timedOut = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelTimeout: (() => void) | undefined;
     if (settings.timeoutMs > 0) {
-      timer = setTimeout(() => {
+      cancelTimeout = scheduleTimeout(settings.timeoutMs, () => {
         timedOut = true;
         rec.abortController.abort();
-      }, settings.timeoutMs);
+      });
     }
 
     const interaction: AuthInteraction = {
@@ -354,7 +355,7 @@ export function createAuthGateway(
         });
       }
     } finally {
-      if (timer !== undefined) clearTimeout(timer);
+      cancelTimeout?.();
       guard.release(req.flowId);
       externalAbortMap.delete(req.flowId);
     }

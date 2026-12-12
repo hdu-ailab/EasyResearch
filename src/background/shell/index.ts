@@ -9,7 +9,7 @@ import { captureIncompleteOutput, writeRecord } from "./storage";
 import { adoptShellWorker, launchShellWorker, readWorkerResult, revokeShellWorker, ShellWorkerUnavailable, type WorkerProcess } from "./worker-client";
 import type { WorkerHandoff, WorkerRegistration } from "./worker-protocol";
 import { startRemoteOperation } from "./remote";
-import { scheduleShellTimeout } from "./timer";
+import { scheduleTimeout } from "../../runtime/long-timeout";
 import type { ManagedRemoteOperation, ManagedShellService, RecoveredShellCall, ShellCallContext, ShellInput, ShellManagerOptions, ShellOwner, ShellRecoveryOptions, ShellResult } from "./types";
 
 export type { ManagedRemoteOperation, ManagedShellService, RecoveredShellCall, ShellCallContext, ShellInput, ShellManagerOptions, ShellNotification, ShellOwner, ShellRecoveryOptions, ShellResult } from "./types";
@@ -311,7 +311,7 @@ class ShellManager implements ManagedShellService {
       if (input.background) return backgroundResult(job.record);
       const foreground = input.timeout || 120_000;
       let timedOut = false;
-      cancelWaitTimer = scheduleShellTimeout(foreground, () => {
+      cancelWaitTimer = scheduleTimeout(foreground, () => {
         timedOut = true;
         try { this.move(job); } catch (error) { this.error(error); abort(); }
       });

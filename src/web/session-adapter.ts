@@ -10,6 +10,7 @@ import type { ManagedShellService, ShellNotification } from "../background/shell
 import { repairRecoveredShellCalls } from "../background/shell-repair";
 import { RootBackgroundDelivery } from "./background-delivery";
 import { RootSuspensionQueue } from "./root-suspension";
+import { rootSessionName } from "./session-rename";
 import { captureDeliveryText, type DeliveryText } from "./session-delivery-text";
 import { createLogger } from "../runtime/logger";
 import type {
@@ -119,11 +120,8 @@ export interface TreeNavigationResult {
  * while the agent is streaming (ADR-083); Pi ignores the option when idle. */
 export interface SteerPromptOptions {
   streamingBehavior?: "steer" | "followUp";
-  /** Called with `true` as soon as the prompt is accepted (queued as steer,
-   * handled as an extension command, or about to start a run); called with
-   * `false` only on preflight failure, which also rejects the prompt promise
-   * (pi rpc-mode prompt contract, ADR-083). */
-  preflightResult?: (success: boolean) => void;
+  /** Pi reports successful admission here and rejects on preflight failure. */
+  preflightResult?: (disposition: "started" | "queued" | "handled") => void;
 }
 
 export interface SessionState {
@@ -655,7 +653,7 @@ export interface SessionAdapter {
   stop(beforeDispose?: (read: () => DeliveryText) => void): Promise<void>;
   suspend?(): Promise<void>;
   revokeSuspension?(): Promise<void>;
-  prompt(message: string, options?: SteerPromptOptions): Promise<void>;
+  prompt(message: string, options?: SteerPromptOptions): Promise<void | "handled">;
   abort(): Promise<void>;
   retry?(targetSessionId: string, failureId: string): Promise<LlmRetryAcceptedDto>;
   getRetryState?(targetSessionId: string, launchId?: string): LlmRetryStateEventDto | undefined;
@@ -1208,7 +1206,7 @@ class DirectSessionAdapter implements SessionAdapter {
     return tracked;
   }
 
-  async prompt(message: string, options?: SteerPromptOptions): Promise<void> {
+  async prompt(message: string, options?: SteerPromptOptions): Promise<void | "handled"> {
     if (this.contextOperation) throw new ContextManagementError("CONTEXT_BUSY");
     if (/^\/(?:context|settings)(?:\s|$)/.test(message.trimStart())) throw new ContextManagementError("CONTEXT_INVALID");
     // Mirror Pi's rpc-mode prompt contract (ADR-083): fire the prompt without
@@ -1218,6 +1216,11 @@ class DirectSessionAdapter implements SessionAdapter {
     // the Web POST pending for the run's entire duration and disable the
     // composer. Preflight failures reject through the prompt promise.
     const session = this.requiredSession();
+    // Renaming is a single-writer metadata operation even during a running tool.
+    if (message === "/name" || message.startsWith("/name ")) {
+      session.setSessionName(rootSessionName(message.slice(5)));
+      return "handled";
+    }
     const binding = this.requiredBinding();
     const isRunningCommand = (text: string): boolean => {
       if (!session.isStreaming || !text.startsWith("/")) return false;
@@ -1227,9 +1230,9 @@ class DirectSessionAdapter implements SessionAdapter {
       return session.extensionRunner.getRegisteredCommands().some((command) => command.invocationName === name);
     };
     let accepted = false;
-    let resolveAccepted!: () => void;
+    let resolveAccepted!: (result?: "handled") => void;
     let rejectAccepted!: (error: Error) => void;
-    const acceptedPromise = new Promise<void>((resolve, reject) => {
+    const acceptedPromise = new Promise<void | "handled">((resolve, reject) => {
       resolveAccepted = resolve;
       rejectAccepted = reject;
     });
@@ -1275,13 +1278,15 @@ class DirectSessionAdapter implements SessionAdapter {
         const invoke = () => session.prompt(promptMessage, {
           streamingBehavior: "steer",
           ...options,
-          preflightResult: (didSucceed) => {
+          preflightResult: (disposition) => {
             releaseAdmission?.();
-            if (!accepted && didSucceed) {
+            if (!accepted) {
               accepted = true;
-              void this.managed?.shellManager?.promote(session.sessionId).catch((error) => this.publishEvent({ type: "error", error: String(error) }));
+              if (disposition === "queued") {
+                void this.managed?.shellManager?.promote(session.sessionId).catch((error) => this.publishEvent({ type: "error", error: String(error) }));
+              }
               this.retryBackgroundDelivery();
-              resolveAccepted();
+              resolveAccepted(disposition === "handled" ? "handled" : undefined);
             }
           },
         });
@@ -1309,7 +1314,7 @@ class DirectSessionAdapter implements SessionAdapter {
       this.promptOperations.delete(operation);
       this.publishEvent({ type: "session_activity_changed", active: this.isSupervisorActive() });
     });
-    await acceptedPromise;
+    return acceptedPromise;
   }
 
   abort(): Promise<void> {

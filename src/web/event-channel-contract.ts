@@ -1,4 +1,6 @@
 /** Browser transport only. Logical ids are view-owned, even for identical paths. */
+export const EVENT_CHANNEL_CAPACITY = 256;
+
 export interface EventSubscription {
   id: string;
   path: string;
@@ -31,7 +33,7 @@ export function parseEventSubscriptions(value: unknown): EventSubscriptionReplac
     !Number.isSafeInteger(data.revision) ||
     data.revision < 0 ||
     !Array.isArray(data.subscriptions) ||
-    data.subscriptions.length > 256
+    data.subscriptions.length > EVENT_CHANNEL_CAPACITY
   ) {
     throw new Error("Invalid event subscriptions");
   }

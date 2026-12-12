@@ -476,6 +476,7 @@ export function parseApiUsageRecord(value: unknown): ApiUsageRecordDto {
     recordSource !== "tool" &&
     recordSource !== "compaction" &&
     recordSource !== "branch-summary" &&
+    recordSource !== "usage" &&
     recordSource !== "title"
   )
     throw new Error("Invalid API response: API usage source is invalid");

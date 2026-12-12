@@ -25,8 +25,9 @@ export type SubagentActivity =
   | { kind: "tool"; name: string; args?: string; state: "running" | "done" | "error" };
 
 export interface ToolView {
+  /** Unique within the rendered transcript, including repeated provider IDs. */
   key: string;
-  /** Stable Pi tool-call identity. Fallback render keys do not populate this. */
+  /** Pi correlates results within a tool batch; a later assistant can reuse this ID. */
   toolCallId?: string;
   name: string;
   running: boolean;
@@ -42,6 +43,8 @@ export interface ToolView {
   agentId?: string;
   /** True after launch acknowledgement or persisted supervisor hydration. */
   supervised?: boolean;
+  /** A launch outside this history window, pending its actual tool entry. */
+  summaryOnly?: boolean;
   /** Live authority only; historical error rows cannot supply this checkpoint. */
   llmRecovery?: LlmRecoveryDto | null;
   /** Compact string of the call arguments, e.g. `ls -la`. */
@@ -67,7 +70,7 @@ export interface ToolView {
   sessionLinks?: SubagentSessionSummaryDto[];
   /** Position in the shared message/tool stream; tools interleave with messages. */
   order: number;
-  /** Persisted entry identities used only to anchor API usage records. */
+  /** Native entries for this invocation, including across a history-page split. */
   callEntryId?: string;
   resultEntryId?: string;
   apiUsage?: ApiUsageRecordDto;
@@ -460,6 +463,43 @@ function interruptTool(tool: ToolView): ToolView {
   return { ...tool, running: false, done: true, error: true, interrupted: true };
 }
 
+export function reserveToolKey(keys: Set<string>, id: string, entry: string | number): string {
+  let key = id;
+  let suffix = 0;
+  while (keys.has(key)) key = JSON.stringify(["tool", id, entry, suffix++]);
+  keys.add(key);
+  return key;
+}
+
+/** A result belongs to one invocation; an assistant entry may contain several calls. */
+export function toolEntryKeys(tool: ToolView): string[] {
+  const keys: string[] = [];
+  if (tool.resultEntryId) keys.push(`tool:result:${tool.resultEntryId}`);
+  if (tool.callEntryId && tool.toolCallId) {
+    keys.push(`tool:call:${JSON.stringify([tool.callEntryId, tool.toolCallId, tool.name])}`);
+  }
+  return keys;
+}
+
+function matchesCall(tool: ToolView, id: string, name?: string) {
+  return !tool.summaryOnly && (tool.toolCallId ?? tool.key) === id && (!name || tool.name === name);
+}
+
+function liveTool(keys: Set<string>, order: number, toolCallId: string, name: string, args: unknown): ToolView {
+  return {
+    key: reserveToolKey(keys, toolCallId, order),
+    toolCallId,
+    name,
+    running: true,
+    done: false,
+    error: false,
+    args: compactArgs(args),
+    ...(name === "subagent" ? subagentInputOfToolCall(args) : {}),
+    skillName: name === "read" ? readSkillName(args) : undefined,
+    order,
+  };
+}
+
 export function fromSnapshot(snapshot: SessionSnapshotInput, hydrationRevision = 1): SessionViewState {
   const subagentName = subagentNameOf(snapshot);
   const sessionName =
@@ -497,8 +537,9 @@ export function fromSnapshot(snapshot: SessionSnapshotInput, hydrationRevision =
   };
   const next = () => state.nextOrder++;
   let cursorCandidate: SessionMessageView | undefined;
-  const currentBatch = new Set<string>();
-  const toolsByKey = new Map<string, ToolView>();
+  const currentBatch = new Set<ToolView>();
+  const toolKeys = new Set<string>();
+  const calls = new Map<string, ToolView[]>();
   const completionEntries = new Set<string>();
   const completionBatches = new Set<string>();
   snapshot.timeline.forEach((timelineEntry, index) => {
@@ -516,6 +557,7 @@ export function fromSnapshot(snapshot: SessionSnapshotInput, hydrationRevision =
     cursorCandidate = undefined;
     if (timelineEntry.kind !== "message") {
       currentBatch.clear();
+      calls.clear();
       state.summaries.push({
         key: `summary:${timelineEntry.entryId}`,
         entryId: timelineEntry.entryId,
@@ -530,12 +572,20 @@ export function fromSnapshot(snapshot: SessionSnapshotInput, hydrationRevision =
     if (isDirectBashExecution(message as UnknownMessage)) return;
     if (isAgentStatusMessage(message as UnknownMessage)) {
       currentBatch.clear();
+      calls.clear();
       return;
     }
     if (message.role === "toolResult") {
       const toolMessage = message as unknown as { toolCallId?: unknown; toolName?: unknown; isError?: unknown };
-      const tool = toolsByKey.get(String(toolMessage.toolCallId));
+      const id = String(toolMessage.toolCallId ?? index);
+      const candidates = calls.get(id);
+      const matchesName = (candidate: ToolView) =>
+        typeof toolMessage.toolName !== "string" || candidate.name === toolMessage.toolName;
+      const tool =
+        candidates?.findLast((candidate) => !candidate.done && matchesName(candidate)) ??
+        candidates?.findLast(matchesName);
       const toolName = tool?.name ?? (typeof toolMessage.toolName === "string" ? toolMessage.toolName : "tool");
+      const launch = toolName === "subagent" && !toolMessage.isError ? subagentLaunchIdentity(message, id) : undefined;
       const text = outputText(message.content);
       const subagentText = usableText(text);
       const output = compactOutput(message.content);
@@ -545,6 +595,11 @@ export function fromSnapshot(snapshot: SessionSnapshotInput, hydrationRevision =
         tool.error = Boolean(toolMessage.isError);
         tool.resultEntryId = identityFor(message as UnknownMessage);
         if (tool.name === "subagent") {
+          if (launch) {
+            tool.launchId = launch.launchId;
+            tool.ownerSessionId = launch.ownerSessionId;
+            tool.sessionId = launch.childSessionId;
+          }
           if (subagentText) tool.latestMessage = subagentText;
           const admitted = admittedSubagentResult(message);
           if (admitted) {
@@ -556,11 +611,14 @@ export function fromSnapshot(snapshot: SessionSnapshotInput, hydrationRevision =
         }
       } else {
         const unmatched: ToolView = {
-          key: String(toolMessage.toolCallId ?? index),
+          key: reserveToolKey(toolKeys, id, timelineEntry.entryId),
           ...(typeof toolMessage.toolCallId === "string" && toolMessage.toolCallId
             ? { toolCallId: toolMessage.toolCallId }
             : {}),
           name: toolName,
+          ...(launch
+            ? { launchId: launch.launchId, ownerSessionId: launch.ownerSessionId, sessionId: launch.childSessionId }
+            : {}),
           running: false,
           done: true,
           error: Boolean(toolMessage.isError),
@@ -576,12 +634,15 @@ export function fromSnapshot(snapshot: SessionSnapshotInput, hydrationRevision =
           }
         }
         state.tools.push(unmatched);
-        if (!toolsByKey.has(unmatched.key)) toolsByKey.set(unmatched.key, unmatched);
+        calls.set(id, [...(candidates ?? []), unmatched]);
       }
       return;
     }
     const role = message.role === "user" || message.role === "assistant" ? message.role : "system";
-    if (role === "assistant" || role === "user") currentBatch.clear();
+    if (role === "assistant" || role === "user") {
+      currentBatch.clear();
+      calls.clear();
+    }
     const { text, reasoning } = splitContent(message as UnknownMessage);
     const content = (message as { content?: unknown }).content;
     const toolCallBlocks = Array.isArray(content)
@@ -621,9 +682,9 @@ export function fromSnapshot(snapshot: SessionSnapshotInput, hydrationRevision =
     if (role === "assistant") {
       for (const b of toolCallBlocks) {
         const toolCallId = typeof b.id === "string" && b.id ? b.id : undefined;
-        if (!failedAssistant(message)) currentBatch.add(String(b.id ?? b.name ?? index));
+        const id = String(b.id ?? b.name ?? index);
         const tool: ToolView = {
-          key: String(b.id ?? b.name ?? index),
+          key: reserveToolKey(toolKeys, id, timelineEntry.entryId),
           ...(toolCallId ? { toolCallId } : {}),
           name: typeof b.name === "string" ? b.name : "tool",
           running: false,
@@ -636,14 +697,17 @@ export function fromSnapshot(snapshot: SessionSnapshotInput, hydrationRevision =
           order: next(),
         };
         state.tools.push(tool);
-        if (!toolsByKey.has(tool.key)) toolsByKey.set(tool.key, tool);
+        if (!nextMessage.error) currentBatch.add(tool);
+        const batch = calls.get(id);
+        if (batch) batch.push(tool);
+        else calls.set(id, [tool]);
       }
     }
   });
   state.tools = state.tools.map((tool) =>
     tool.done
       ? tool
-      : (snapshot.toolRunActive ?? isStreaming) && currentBatch.has(tool.key)
+      : (snapshot.toolRunActive ?? isStreaming) && currentBatch.has(tool)
         ? { ...tool, running: true }
         : interruptTool(tool),
   );
@@ -677,6 +741,7 @@ function applyInlineUsage(state: SessionViewState, records: readonly ApiUsageRec
   const messagesByIdentity = new Map<string, SessionMessageView>();
   const messageAnchorOrders = new Map<string, number>();
   const toolsByCallId = new Map<string, ToolView>();
+  const toolsByResultEntry = new Map<string, ToolView>();
   const toolAnchorOrders = new Map<string, number>();
   const firstCallOrders = new Map<string, number>();
   const summariesById = new Map<string, SessionSummaryView>();
@@ -695,6 +760,7 @@ function applyInlineUsage(state: SessionViewState, records: readonly ApiUsageRec
   for (const tool of tools) {
     const callId = tool.toolCallId ?? tool.key;
     if (!toolsByCallId.has(callId)) toolsByCallId.set(callId, tool);
+    if (tool.resultEntryId) toolsByResultEntry.set(tool.resultEntryId, tool);
     for (const key of [tool.resultEntryId, tool.callEntryId]) {
       if (key !== undefined && !toolAnchorOrders.has(key)) toolAnchorOrders.set(key, tool.order);
     }
@@ -737,7 +803,8 @@ function applyInlineUsage(state: SessionViewState, records: readonly ApiUsageRec
       continue;
     }
     if (anchor.kind === "tool") {
-      const tool = toolsByCallId.get(anchor.toolCallId);
+      // Usage belongs to a persisted result. Provider call IDs can repeat across turns.
+      const tool = toolsByResultEntry.get(record.id) ?? toolsByCallId.get(anchor.toolCallId);
       if (tool) tool.apiUsage = record;
       continue;
     }
@@ -820,7 +887,7 @@ function attachPersistedEntryId(state: SessionViewState, value: unknown): Sessio
   ) {
     return state;
   }
-  const message = entry.message as UnknownMessage & { toolCallId?: unknown };
+  const message = entry.message as UnknownMessage & { toolCallId?: unknown; toolName?: string };
   const identity = identityFor(message);
   let changed = false;
   const messages = state.messages.map((candidate) => {
@@ -832,33 +899,35 @@ function attachPersistedEntryId(state: SessionViewState, value: unknown): Sessio
   let tools = state.tools;
   const content = message.content;
   if (message.role === "assistant" && Array.isArray(content)) {
-    const toolCallIds = new Set(
-      content
-        .filter((block): block is { type: "toolCall"; id: string } =>
-          Boolean(
-            block &&
-              typeof block === "object" &&
-              (block as { type?: unknown }).type === "toolCall" &&
-              typeof (block as { id?: unknown }).id === "string",
-          ),
-        )
-        .map((block) => block.id),
-    );
-    if (toolCallIds.size > 0) {
-      tools = state.tools.map((tool) => {
-        if (!toolCallIds.has(tool.toolCallId ?? tool.key)) return tool;
-        changed = true;
-        return { ...tool, callEntryId: entry.id as string };
-      });
+    const targets = new Set<ToolView>();
+    for (const block of content) {
+      if (block?.type !== "toolCall" || typeof block.id !== "string") continue;
+      const target = state.tools.findLast((tool) => matchesCall(tool, block.id, block.name) && !targets.has(tool));
+      if (target && !target.callEntryId) targets.add(target);
+    }
+    if (targets.size) {
+      changed = true;
+      tools = state.tools.map((tool) => (targets.has(tool) ? { ...tool, callEntryId: entry.id as string } : tool));
     }
   } else if (message.role === "toolResult" && typeof message.toolCallId === "string") {
-    tools = state.tools.map((tool) => {
-      if ((tool.toolCallId ?? tool.key) !== message.toolCallId) return tool;
+    const id = message.toolCallId;
+    const target = state.tools.findLast((tool) => matchesCall(tool, id, message.toolName));
+    if (target && !target.resultEntryId) {
       changed = true;
-      return { ...tool, resultEntryId: entry.id as string };
-    });
+      tools = state.tools.map((tool) => (tool === target ? { ...tool, resultEntryId: entry.id as string } : tool));
+    }
   }
   return changed ? { ...state, messages, tools, messageStructureRevision } : state;
+}
+
+function rejectedAdmission(tool: ToolView): boolean {
+  return tool.done && tool.error && !tool.interrupted && !tool.supervised && !tool.sessionId;
+}
+
+// The journal covers the entire session, while the current timeline may be
+// only a suffix. An older off-page launch can have the same provider call ID.
+function awaitingPagedAdmission(state: SessionViewState, tool: ToolView): boolean {
+  return !!state.historyCursor && !tool.summaryOnly && !tool.launchId && !tool.sessionId && !tool.resultEntryId;
 }
 
 export function applySubagentSummaries(
@@ -868,16 +937,31 @@ export function applySubagentSummaries(
 ): SessionViewState {
   if (summaries.length === 0) return state;
   const byToolCall = new Map<string, SubagentSessionSummaryDto[]>();
+  const byLaunch = new Map<string, SubagentSessionSummaryDto>();
+  const claimed = new Set(state.tools.map((tool) => tool.launchId));
   for (const summary of summaries) {
     if (ownerSessionId !== undefined && summary.ownerSessionId !== ownerSessionId) continue;
+    if (summary.launchId) byLaunch.set(summary.launchId, summary);
+    if (summary.launchId && claimed.has(summary.launchId) && summary.step === undefined) continue;
     const links = byToolCall.get(summary.toolCallId) ?? [];
     links.push(summary);
     byToolCall.set(summary.toolCallId, links);
   }
   let changed = false;
   const tools = state.tools.map((tool) => {
-    const links = tool.toolCallId === undefined ? undefined : byToolCall.get(tool.toolCallId);
-    if (tool.name !== "subagent" || !links?.length) return tool;
+    if (tool.name !== "subagent" || !tool.toolCallId || rejectedAdmission(tool) || awaitingPagedAdmission(state, tool))
+      return tool;
+    // A follow-up reports the original job, whose toolCallId may differ from
+    // this invocation. Only unclaimed summaries can use the legacy ID fallback.
+    const launch = tool.launchId ? byLaunch.get(tool.launchId) : undefined;
+    const candidates =
+      tool.launchId && tool.step === undefined ? (launch ? [launch] : []) : byToolCall.get(tool.toolCallId);
+    if (!candidates?.length) return tool;
+    const links = candidates.filter(
+      (link) =>
+        (!tool.ownerSessionId || link.ownerSessionId === tool.ownerSessionId) &&
+        (!tool.sessionId || !link.launchId || link.step !== undefined || link.childSessionId === tool.sessionId),
+    );
     const summary = links.findLast((link) => link.status === "working") ?? links.at(-1);
     if (!summary) return tool;
     changed = true;
@@ -911,19 +995,26 @@ export function hydrateSubagentSummaryOwner(
 ): SessionViewState {
   const owned = summaries.filter((summary) => summary.ownerSessionId === ownerSessionId);
   if (owned.length === 0) return state;
-  const represented = new Set(
-    state.tools
-      .filter((tool) => tool.name === "subagent" && tool.toolCallId !== undefined)
-      .map((tool) => tool.toolCallId as string),
-  );
+  const hydrated = applySubagentSummaries(state, owned, ownerSessionId);
+  const represented = new Set<string>();
+  const identity = (id: string, launchId?: string, step?: number) =>
+    launchId && step === undefined ? `launch:${launchId}` : `call:${id}`;
+  for (const tool of hydrated.tools) {
+    if (tool.name === "subagent" && tool.toolCallId)
+      represented.add(identity(tool.toolCallId, tool.launchId, tool.step));
+  }
+  const keys = new Set(state.tools.map((tool) => tool.key));
   let nextOrder = state.nextOrder;
   const placeholders: ToolView[] = [];
   for (const summary of owned) {
-    if (represented.has(summary.toolCallId)) continue;
-    represented.add(summary.toolCallId);
+    const invocation = identity(summary.toolCallId, summary.launchId, summary.step);
+    if (represented.has(invocation)) continue;
+    represented.add(invocation);
     placeholders.push({
-      key: summary.toolCallId,
+      key: reserveToolKey(keys, summary.toolCallId, invocation),
       toolCallId: summary.toolCallId,
+      summaryOnly: true,
+      ...(summary.step === undefined && summary.launchId ? { launchId: summary.launchId } : {}),
       name: "subagent",
       running: false,
       done: false,
@@ -932,9 +1023,9 @@ export function hydrateSubagentSummaryOwner(
       order: nextOrder++,
     });
   }
-  const withPlaceholders =
-    placeholders.length === 0 ? state : { ...state, tools: [...state.tools, ...placeholders], nextOrder };
-  return applySubagentSummaries(withPlaceholders, owned, ownerSessionId);
+  if (!placeholders.length) return hydrated;
+  const projected = applySubagentSummaries({ ...state, tools: placeholders }, owned, ownerSessionId);
+  return { ...hydrated, tools: [...hydrated.tools, ...projected.tools], nextOrder };
 }
 
 interface SubagentLaunchIdentity {
@@ -973,12 +1064,23 @@ function subagentLaunchIdentity(result: unknown, expectedToolCallId: string): Su
   if (!result || typeof result !== "object" || Array.isArray(result)) return undefined;
   const details = (result as { details?: unknown }).details;
   if (!details || typeof details !== "object" || Array.isArray(details)) return undefined;
-  const value = details as { mode?: unknown; background?: unknown; job?: unknown };
+  const value = details as {
+    mode?: unknown;
+    background?: unknown;
+    job?: unknown;
+    sessionID?: unknown;
+    status?: unknown;
+  };
   if (value.mode !== "single" || value.background !== true || !value.job || typeof value.job !== "object") {
     return undefined;
   }
   const job = value.job as Record<string, unknown>;
-  if (job.status !== "working" || job.toolCallId !== expectedToolCallId) return undefined;
+  if (job.status !== "working") return undefined;
+  // A steer joins the original reservation. Accept its different provider ID
+  // only with the native admission's confirmation of the same running child.
+  if (value.sessionID !== undefined && value.sessionID !== job.childSessionId) return undefined;
+  if (job.toolCallId !== expectedToolCallId && !(value.status === "running" && value.sessionID === job.childSessionId))
+    return undefined;
   const keys = ["launchId", "ownerSessionId", "toolCallId", "agent", "agentId", "childSessionId"] as const;
   if (keys.some((key) => typeof job[key] !== "string" || !(job[key] as string).trim())) return undefined;
   return {
@@ -991,52 +1093,104 @@ function subagentLaunchIdentity(result: unknown, expectedToolCallId: string): Su
   };
 }
 
+export function sameSubagentPeriod(tool: ToolView, job: SubagentLaunchIdentity): boolean {
+  return (
+    tool.name === "subagent" &&
+    tool.launchId === job.launchId &&
+    tool.ownerSessionId === job.ownerSessionId &&
+    tool.sessionId === job.childSessionId
+  );
+}
+
+/** A history read may reveal more calls for a launch that already settled.
+ * Drop its synthetic placeholder, but apply the report to every actual call. */
+export function reconcileSubagentPeriods(tools: ToolView[]): ToolView[] {
+  const reports = new Map<string, ToolView>();
+  const materialized = new Set<string>();
+  for (const tool of tools) {
+    if (!tool.launchId) continue;
+    if (!tool.summaryOnly) materialized.add(tool.launchId);
+    if (tool.supervised && (tool.summaryOnly || tool.done) && !reports.get(tool.launchId)?.done) {
+      reports.set(tool.launchId, tool);
+    }
+  }
+  if (!reports.size) return tools;
+  return tools.flatMap((tool) => {
+    const report = tool.launchId ? reports.get(tool.launchId) : undefined;
+    if (!report || report.ownerSessionId !== tool.ownerSessionId || report.sessionId !== tool.sessionId) return [tool];
+    if (tool.summaryOnly && tool.launchId && materialized.has(tool.launchId)) return [];
+    if (report === tool || (tool.supervised && tool.done)) return [tool];
+    return [
+      {
+        ...tool,
+        supervised: true,
+        running: report.running,
+        done: report.done,
+        error: report.error,
+        interrupted: undefined,
+        latestMessage: report.latestMessage,
+        latestActivity: report.latestActivity,
+        llmRecovery: report.llmRecovery,
+      },
+    ];
+  });
+}
+
 function applyToolResult(
   state: SessionViewState,
   toolCallId: string,
   isError: boolean,
   result: unknown,
+  toolName?: string,
 ): SessionViewState {
-  return {
-    ...state,
-    tools: state.tools.map((tool) => {
-      if (tool.key !== toolCallId) return tool;
-      const launch = tool.name === "subagent" && !isError ? subagentLaunchIdentity(result, toolCallId) : undefined;
-      if (launch) {
-        if (tool.supervised) return tool;
-        return {
-          ...tool,
-          ownerSessionId: launch.ownerSessionId,
-          launchId: launch.launchId,
-          agentId: launch.agentId,
-          supervised: true,
-          running: true,
-          done: false,
-          error: false,
-          interrupted: undefined,
-          agentName: launch.agent,
-          sessionId: launch.childSessionId,
-          latestMessage: undefined,
-          latestActivity: undefined,
-        };
-      }
-      const admitted = tool.name === "subagent" && !isError ? admittedSubagentResult(result) : undefined;
-      if (admitted) {
-        if (tool.supervised) return tool;
-        return { ...tool, ...admitted, supervised: true, done: !admitted.running, interrupted: undefined };
-      }
-      const finalText = usableText(outputText(result));
-      const output = compactOutput(result);
+  const launch = !isError ? subagentLaunchIdentity(result, toolCallId) : undefined;
+  const target = state.tools.findLast(
+    (tool) =>
+      matchesCall(tool, toolCallId, toolName) && (!launch || !tool.launchId || tool.launchId === launch.launchId),
+  );
+  if (!target) return state;
+  const tools = state.tools.map((tool) => {
+    if (tool !== target) return tool;
+    if (tool.name === "subagent" && launch) {
+      if (tool.supervised) return tool;
+      // A joined acknowledgement may follow the period's only terminal
+      // frame. Share progress/status, never the other invocation's entries.
+      const joined = state.tools.findLast((row) => row.supervised && sameSubagentPeriod(row, launch));
       return {
         ...tool,
-        running: false,
-        done: true,
-        error: isError,
+        ownerSessionId: launch.ownerSessionId,
+        launchId: launch.launchId,
+        agentId: launch.agentId,
+        supervised: true,
+        running: joined?.running ?? true,
+        done: joined?.done ?? false,
+        error: joined?.error ?? false,
         interrupted: undefined,
-        ...(tool.name === "subagent" ? (finalText ? { latestMessage: finalText } : {}) : output ? { output } : {}),
+        agentName: launch.agent,
+        sessionId: launch.childSessionId,
+        latestMessage: joined?.latestMessage,
+        latestActivity: joined?.latestActivity,
+        llmRecovery: joined?.llmRecovery,
       };
-    }),
-  };
+    }
+    const admitted = tool.name === "subagent" && !isError ? admittedSubagentResult(result) : undefined;
+    if (admitted) {
+      if (tool.supervised) return tool;
+      return { ...tool, ...admitted, supervised: true, done: !admitted.running, interrupted: undefined };
+    }
+    const finalText = usableText(outputText(result));
+    const output = compactOutput(result);
+    return {
+      ...tool,
+      running: false,
+      done: true,
+      error: isError,
+      interrupted: undefined,
+      ...(tool.name === "subagent" ? (finalText ? { latestMessage: finalText } : {}) : output ? { output } : {}),
+    };
+  });
+  const replacesPlaceholder = launch && state.tools.some((row) => row.summaryOnly && sameSubagentPeriod(row, launch));
+  return { ...state, tools: replacesPlaceholder ? reconcileSubagentPeriods(tools) : tools };
 }
 
 function childMessageText(message: unknown): string {
@@ -1122,17 +1276,23 @@ export function reduceSubagentSupervisorEvent(
   state: SessionViewState,
   event: SubagentSupervisorEventDto,
 ): SessionViewState {
+  const known = state.tools.some((tool) => sameSubagentPeriod(tool, event));
+  const pending = known
+    ? undefined
+    : state.tools.findLast(
+        (tool) =>
+          tool.name === "subagent" &&
+          !tool.launchId &&
+          !rejectedAdmission(tool) &&
+          tool.toolCallId === event.toolCallId &&
+          (!tool.ownerSessionId || tool.ownerSessionId === event.ownerSessionId) &&
+          (!tool.sessionId || tool.sessionId === event.childSessionId),
+      );
+  if (!known && !pending) return state;
   let changed = false;
   const tools = state.tools.map((tool) => {
-    if (
-      tool.name !== "subagent" ||
-      (tool.ownerSessionId !== undefined && tool.ownerSessionId !== event.ownerSessionId) ||
-      tool.toolCallId !== event.toolCallId
-    ) {
-      return tool;
-    }
+    if (tool !== pending && !sameSubagentPeriod(tool, event)) return tool;
     if (tool.supervised && tool.done) return tool;
-
     changed = true;
     const terminal = event.status !== "working";
     const latestMessage = usableText(event.latestMessage);
@@ -1200,23 +1360,54 @@ function syncSteers(current: SteerView[], texts: readonly string[]): SteerView[]
 export function mergeSnapshot(state: SessionViewState, snapshot: SessionSnapshotInput): SessionViewState {
   const next = fromSnapshot(snapshot, state.hydrationRevision + 1);
   const scopedKey = (ownerSessionId: string, toolCallId: string) => `${ownerSessionId}\u0000${toolCallId}`;
-  const summaries = new Map<string, SubagentSessionSummaryDto>();
-  for (const summary of snapshot.subagents ?? []) {
-    summaries.set(scopedKey(summary.ownerSessionId, summary.toolCallId), summary);
-  }
   const priorSubagents = new Map<string, ToolView>();
+  const priorLaunches = new Map<string, ToolView>();
+  const priorEntries = new Map<string, ToolView>();
   for (const tool of state.tools) {
     if (tool.name === "subagent" && tool.toolCallId !== undefined) {
+      for (const key of toolEntryKeys(tool)) priorEntries.set(key, tool);
       priorSubagents.set(scopedKey(tool.ownerSessionId ?? snapshot.session.id, tool.toolCallId), tool);
+      if (tool.launchId) priorLaunches.set(tool.launchId, tool);
     }
   }
-  next.tools = next.tools.map((tool) => {
+  // An open tab may still be waiting for its first acknowledgement. Reserve
+  // its exact entry's live key before the snapshot can give it to an older
+  // invocation outside the previously observed window.
+  const matched = new Map<ToolView, ToolView>();
+  const keys = new Set<string>();
+  const claimedLaunches = new Set<string>();
+  for (const tool of next.tools) {
+    if (tool.name !== "subagent") continue;
+    if (tool.launchId) claimedLaunches.add(tool.launchId);
+    const prior = toolEntryKeys(tool)
+      .map((entry) => priorEntries.get(entry))
+      .find(Boolean);
+    if (prior && !keys.has(prior.key)) {
+      matched.set(tool, prior);
+      keys.add(prior.key);
+    }
+  }
+  next.tools = next.tools.map((row) => {
+    const previous = matched.get(row);
+    const renderKey = previous?.key ?? reserveToolKey(keys, row.key, row.callEntryId ?? row.resultEntryId ?? row.order);
+    const tool = renderKey === row.key ? row : { ...row, key: renderKey };
     if (tool.name !== "subagent" || tool.toolCallId === undefined) return tool;
     const ownerSessionId = tool.ownerSessionId ?? snapshot.session.id;
     const key = scopedKey(ownerSessionId, tool.toolCallId);
-    const prior = priorSubagents.get(key);
-    if (!prior) return tool;
-    const summary = summaries.get(key);
+    const prior = previous ?? (tool.launchId ? priorLaunches.get(tool.launchId) : undefined) ?? priorSubagents.get(key);
+    if (
+      !prior ||
+      (!previous && awaitingPagedAdmission(next, tool)) ||
+      (!previous && !tool.launchId && prior.launchId && claimedLaunches.has(prior.launchId)) ||
+      (rejectedAdmission(tool) && (prior.done || tool.latestMessage !== undefined)) ||
+      (prior.ownerSessionId && prior.ownerSessionId !== ownerSessionId) ||
+      (tool.sessionId && prior.sessionId && tool.sessionId !== prior.sessionId) ||
+      (tool.launchId && prior.launchId && tool.launchId !== prior.launchId) ||
+      (tool.resultEntryId && prior.resultEntryId && tool.resultEntryId !== prior.resultEntryId) ||
+      (tool.callEntryId && prior.callEntryId && tool.callEntryId !== prior.callEntryId)
+    )
+      return tool;
+    const summary = tool.sessionLinks?.findLast((link) => link.status === "working") ?? tool.sessionLinks?.at(-1);
     const compatible =
       summary === undefined ||
       (summary.step === prior.step && (prior.sessionId === undefined || summary.childSessionId === prior.sessionId));
@@ -1274,6 +1465,7 @@ export function mergeSnapshot(state: SessionViewState, snapshot: SessionSnapshot
         : {}),
     };
   });
+  next.tools = reconcileSubagentPeriods(next.tools);
   return next;
 }
 
@@ -1419,6 +1611,11 @@ export function reduceSessionEvent(
         nextOrder: state.nextOrder + 1,
         messageStructureRevision: state.messageStructureRevision + 1,
       };
+      // Another assistant response closes the previous native tool batch.
+      // A supervised child may still be working independently of its caller.
+      if (role === "assistant" && state.tools.some((tool) => tool.running && !tool.supervised)) {
+        next.tools = state.tools.map((tool) => (tool.running && !tool.supervised ? interruptTool(tool) : tool));
+      }
       const view: SessionMessageView = {
         key,
         ...(identity !== undefined ? { identity } : {}),
@@ -1535,8 +1732,8 @@ export function reduceSessionEvent(
       if (isDirectBashExecution(message) || isAgentStatusMessage(message)) return state;
       if (isToolResultMessage(message)) {
         // Parallel results can be persisted after reconnect missed execution_end.
-        const result = event.message as { toolCallId: string; isError: boolean };
-        return applyToolResult(state, result.toolCallId, result.isError, result);
+        const result = event.message as { toolCallId: string; isError: boolean; toolName?: string };
+        return applyToolResult(state, result.toolCallId, result.isError, result, result.toolName);
       }
       const identity = identityFor(message);
       const anonymousCursor =
@@ -1614,30 +1811,21 @@ export function reduceSessionEvent(
       }
       let nextOrder = nextMessages.length > state.messages.length ? state.nextOrder + 1 : state.nextOrder;
       let tools = state.tools;
-      if (message.role === "assistant" && error && Array.isArray(content)) {
+      if (message.role === "assistant" && hasToolCall && Array.isArray(content)) {
         tools = [...tools];
+        const keys = new Set(tools.map((tool) => tool.key));
         for (const block of content) {
           if (block?.type !== "toolCall" || typeof block.id !== "string") continue;
-          const existing = tools.findIndex((tool) => tool.toolCallId === block.id);
-          const tool = tools[existing];
-          if (tool) {
-            if (!tool.done && !tool.supervised) tools[existing] = interruptTool(tool);
-          } else {
-            tools.push(
-              interruptTool({
-                key: block.id,
-                toolCallId: block.id,
-                name: typeof block.name === "string" ? block.name : "tool",
-                args: compactArgs(block.arguments),
-                skillName: block.name === "read" ? readSkillName(block.arguments) : undefined,
-                ...(block.name === "subagent" ? subagentInputOfToolCall(block.arguments) : {}),
-                running: false,
-                done: false,
-                error: false,
-                order: nextOrder++,
-              }),
-            );
+          // Pi can append the assistant entry before tool_execution_start. Establish
+          // this occurrence now so its entry cannot rebind an older, completed row.
+          const existing = state.tools.findLastIndex((tool) => matchesCall(tool, block.id, block.name));
+          const previous = state.tools[existing];
+          if (previous?.running && !previous.supervised) {
+            if (error) tools[existing] = interruptTool(previous);
+            continue;
           }
+          const tool = liveTool(keys, nextOrder++, block.id, block.name ?? "tool", block.arguments);
+          tools.push(error ? interruptTool(tool) : tool);
         }
       }
       return {
@@ -1685,9 +1873,9 @@ export function reduceSessionEvent(
         toolName: string;
         args?: unknown;
       };
-      const existing = state.tools.find((tool) => tool.key === toolCallId);
-      if (existing) {
-        if (!existing.interrupted || existing.supervised) return state;
+      const existing = state.tools.findLast((tool) => matchesCall(tool, toolCallId, toolName));
+      if (existing && !existing.supervised && (existing.running || existing.interrupted)) {
+        if (existing.running) return state;
         return {
           ...state,
           tools: state.tools.map((tool) =>
@@ -1709,18 +1897,7 @@ export function reduceSessionEvent(
         nextOrder: state.nextOrder + 1,
         tools: [
           ...state.tools,
-          {
-            key: toolCallId,
-            toolCallId,
-            name: toolName,
-            running: true,
-            done: false,
-            error: false,
-            args: compactArgs(args),
-            ...(toolName === "subagent" ? subagentInputOfToolCall(args) : {}),
-            skillName: toolName === "read" ? readSkillName(args) : undefined,
-            order: state.nextOrder,
-          },
+          liveTool(new Set(state.tools.map((tool) => tool.key)), state.nextOrder, toolCallId, toolName, args),
         ],
       };
     }
@@ -1730,7 +1907,7 @@ export function reduceSessionEvent(
         isError?: boolean;
         result?: unknown;
       };
-      return applyToolResult(state, toolCallId, Boolean(isError), result);
+      return applyToolResult(state, toolCallId, Boolean(isError), result, event.toolName);
     }
     case "tool_execution_update": {
       const { toolCallId, partialResult } = event as unknown as {
@@ -1739,13 +1916,9 @@ export function reduceSessionEvent(
       };
       const output = compactOutput(partialResult?.content);
       if (!output) return state;
-      let changed = false;
-      const tools = state.tools.map((tool) => {
-        if (tool.key !== toolCallId || tool.name === "subagent" || !tool.running) return tool;
-        changed = true;
-        return { ...tool, output };
-      });
-      return changed ? { ...state, tools } : state;
+      const target = state.tools.findLast((tool) => matchesCall(tool, toolCallId, event.toolName));
+      if (!target?.running || target.name === "subagent") return state;
+      return { ...state, tools: state.tools.map((tool) => (tool === target ? { ...tool, output } : tool)) };
     }
     case "agent_settled": {
       return terminateSessionRun(state, true, source);

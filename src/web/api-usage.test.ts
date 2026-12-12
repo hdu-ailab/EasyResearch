@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyApiUsageRecord, projectSessionUsage } from "./api-usage";
+import { applyApiUsageRecord, projectApiUsageRecord, projectSessionUsage } from "./api-usage";
 
 const cost = (total: number) => ({
   input: total / 4,
@@ -10,6 +10,26 @@ const cost = (total: number) => ({
 });
 
 describe("projectSessionUsage", () => {
+  it("groups native standalone usage with the reported model on disk and live, without exposing notes", () => {
+    const rows = ["cache_warm", "extension"].map(kind => ({
+      type: "usage", id: kind, kind, provider: "fixture", model: "test", note: "internal text",
+      timestamp: "2026-12-12T00:00:00Z",
+      usage: { input: 5, output: 1, cacheRead: 100, cacheWrite: 0, totalTokens: 106, cost: cost(2) },
+    }));
+    const all = projectSessionUsage("root", rows, rows.slice(1));
+    expect(all.direct).toMatchObject({ records: 2, totalTokens: 212 });
+    expect(all.models).toMatchObject([{ key: "fixture/test", totals: all.direct }]);
+    const first = projectSessionUsage("root", rows.slice(0, 1), []);
+    const record = projectApiUsageRecord("root", rows[1])!;
+    expect(record).not.toHaveProperty("note");
+    expect(all.inlineUsage).toEqual([record]);
+    const live = applyApiUsageRecord({
+      rootSessionId: "root", total: first.direct, partial: false, warnings: [],
+      sessions: [{ sessionId: "root", direct: first.direct, subtree: first.direct, models: first.models }],
+    }, record);
+    expect(live?.sessions[0]?.models).toEqual(all.models);
+  });
+
   it("aggregates every Pi-tracked source without double-counting subset fields", () => {
     const entries = [
       {

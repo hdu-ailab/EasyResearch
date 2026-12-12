@@ -153,10 +153,9 @@ class FakeAgentSession implements InProcessAgentSession {
       options?.streamingBehavior === "steer" ? `${message} (steer)` : message,
     );
     if (this.promptError) {
-      options?.preflightResult?.(false);
       throw this.promptError;
     }
-    options?.preflightResult?.(true);
+    options?.preflightResult?.(this.isStreaming ? "queued" : "started");
   }
 
   async abort(): Promise<void> {
@@ -897,7 +896,7 @@ describe("PiSessionFactory", () => {
     };
     session.promptImpl = async (_message, options) => {
       order.push("prompt");
-      options?.preflightResult?.(true);
+      options?.preflightResult?.("started");
     };
     const factory = new PiSessionFactory(async () => created(session, binding));
     const adapter = factory.create({ cwd: "/project" });
@@ -977,7 +976,7 @@ describe("PiSessionFactory", () => {
     });
     const session = new FakeAgentSession();
     session.promptImpl = async (_message, options) => {
-      options?.preflightResult?.(true);
+      options?.preflightResult?.("started");
       await agentStartGate;
       session.isStreaming = true;
       session.listeners.forEach((listener) => listener({ type: "agent_start" }));
@@ -1939,7 +1938,7 @@ describe("PiSessionFactory", () => {
     const session = new FakeAgentSession();
     const binding = new FakeRuntimeBinding();
     session.promptImpl = async (_message, options) => {
-      options?.preflightResult?.(true);
+      options?.preflightResult?.("started");
       session.isStreaming = true;
       session.isIdle = false;
       await runGate;
@@ -3221,7 +3220,7 @@ describe("DirectSessionAdapter steer lifecycle (ADR-083)", () => {
       return { promise, release };
     })();
     session.promptImpl = async (_message, options) => {
-      options?.preflightResult?.(true);
+      options?.preflightResult?.("started");
       preflightAccepted = true;
       await runGate.promise;
       runSettled = true;
@@ -3238,6 +3237,37 @@ describe("DirectSessionAdapter steer lifecycle (ADR-083)", () => {
     expect(preflightAccepted).toBe(true);
     expect(runSettled).toBe(false);
     runGate.release();
+  });
+
+  it("renames a live root without a selected model or a prompt", async () => {
+    const session = new FakeAgentSession();
+    session.model = undefined;
+    session.agent.state.model = undefined;
+    const adapter = new PiSessionFactory(async () => created(session)).create({ cwd: "/project" });
+    await adapter.start();
+    try {
+      await expect(adapter.prompt("/name Paper v2")).resolves.toBe("handled");
+      expect(session.sessionName).toBe("Paper v2");
+      await expect(adapter.prompt("/name  lazyresearch:search")).rejects.toMatchObject({ status: 400 });
+      expect(session.sessionName).toBe("Paper v2");
+      expect(session.promptCalls).toEqual([]);
+    } finally { await adapter.stop(); }
+  });
+
+  it("distinguishes a handled command from an actual steer and only promotes on queueing", async () => {
+    const session = new FakeAgentSession();
+    const runtime = created(session);
+    const promote = vi.fn(async () => {});
+    const adapter = new PiSessionFactory(async () => runtime).create({ cwd: "/project" });
+    await adapter.start();
+    try {
+      Object.assign(runtime, { shellManager: { promote, hasWork: () => false } });
+      session.promptImpl = async (text, options) => options?.preflightResult?.(text === "/clear" ? "handled" : "queued");
+      await expect(adapter.prompt("/clear")).resolves.toBe("handled");
+      expect(promote).not.toHaveBeenCalled();
+      await adapter.prompt("new user steer");
+      expect(promote).toHaveBeenCalledWith(session.sessionId);
+    } finally { delete runtime.shellManager; await adapter.stop(); }
   });
 
   it("rejects the Web prompt with MODEL_REQUIRED before Pi preflight", async () => {

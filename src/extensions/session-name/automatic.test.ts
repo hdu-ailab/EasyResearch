@@ -71,6 +71,15 @@ async function fixture(enabled = true) {
 }
 
 describe("automatic initial session name", () => {
+  it("ignores a generated title that would classify a root as a child", async () => {
+    const f = await fixture();
+    f.setResult('"easyresearch: project overview"');
+    await f.session.prompt("Project overview");
+    f.titleRelease.resolve();
+    await vi.waitFor(() => expect(f.titleResultEvents).toHaveLength(1));
+    expect(f.session.sessionName).toBeUndefined();
+  });
+
   it("ignores rejected preflight input and titles the first message actually accepted", async () => {
     const f = await fixture();
     const hasAuth = vi.spyOn(f.session.modelRuntime, "hasConfiguredAuth").mockReturnValueOnce(false);

@@ -623,8 +623,8 @@ export function createRouteHandler(services: RouteServices): RouteHandler {
           return errorResponse(400, "message is required");
         }
         if (services.workspaces) requireWorkspaceDirectory(services.directories, await services.registry.getCwd(messagesMatch[1]!));
-        await services.registry.prompt(messagesMatch[1]!, body.message);
-        return jsonResponse({ ok: true });
+        const disposition = await services.registry.prompt(messagesMatch[1]!, body.message);
+        return jsonResponse(disposition === "handled" ? { ok: true, handled: true } : { ok: true });
       }
 
       const retryMatch = path.match(/^\/api\/sessions\/([^/]+)\/retry$/);
@@ -1379,6 +1379,11 @@ function isLlmRetryStateEnvelope(value: unknown): boolean {
 
 function publicSessionEvent(event: unknown): unknown | undefined {
   if (isObject(event) && event.type === "entry_appended") {
+    if (isObject(event.entry) && event.entry.type === "usage") {
+      return isObject(event.apiUsageRecord)
+        ? { type: "entry_appended", entry: { type: "usage", id: event.entry.id }, apiUsageRecord: event.apiUsageRecord }
+        : undefined;
+    }
     const timelineEntry = projectSessionTimeline([event.entry])[0];
     if (timelineEntry && timelineEntry.kind !== "message") {
       return {

@@ -77,6 +77,25 @@ beforeEach(() => {
 });
 
 describe("AgentList", () => {
+  it("shows the supported minimum for an old off preference without rewriting it", async () => {
+    vi.mocked(api.listAgents).mockResolvedValueOnce([{ ...baseAgents[0]!, thinking: "off" }]);
+    vi.mocked(api.listModels).mockResolvedValueOnce([
+      {
+        provider: "openai",
+        id: "gpt-4o",
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null },
+        available: true,
+        authRequired: false,
+      },
+    ]);
+    render(<AgentList {...props} />);
+    const select = await screen.findByRole("combobox", { name: /select thinking/i });
+    expect(select).toHaveValue("low");
+    expect(within(select).queryByRole("option", { name: "off" })).toBeNull();
+    expect(api.patchAgent).not.toHaveBeenCalled();
+  });
+
   it("renders global Agent fields for the exact cwd and has no session override action", async () => {
     render(<AgentList {...props} />);
 

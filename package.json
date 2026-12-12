@@ -1,6 +1,6 @@
 {
   "name": "easyresearch",
-  "version": "0.1.30",
+  "version": "0.1.31",
   "description": "Local AI research workspace for literature, experiments, figures, and papers",
   "type": "module",
   "private": true,

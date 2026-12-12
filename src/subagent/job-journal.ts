@@ -306,6 +306,8 @@ export function readSubagentJournal(entries: readonly unknown[]): SubagentJourna
         });
         break;
       case "pre_materialization_failed":
+        // Restoring an idle owner can fail after the period was already reported.
+        if (job.backgroundResult) break;
         jobs.set(record.launchId, {
           ...job,
           status: "pre_materialization_failed",

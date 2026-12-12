@@ -225,7 +225,7 @@ export type ApiUsageAnchorDto =
 export interface ApiUsageRecordDto {
   id: string;
   sessionId: string;
-  source: "assistant" | "tool" | "compaction" | "branch-summary" | "title";
+  source: "assistant" | "tool" | "compaction" | "branch-summary" | "title" | "usage";
   timestamp: string;
   anchor: ApiUsageAnchorDto;
   provider?: string;

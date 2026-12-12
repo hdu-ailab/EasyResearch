@@ -10,6 +10,12 @@ const resolve = resolveConfiguredThinking as unknown as (
 ) => ThinkingLevel;
 
 describe("resolveConfiguredThinking", () => {
+  it("raises unsupported inherited or explicit off to the model's lowest supported effort", () => {
+    const model = { reasoning: true, thinkingLevelMap: { off: null, minimal: null } };
+    expect(resolve({}, "off", model)).toBe("low");
+    expect(resolve({ thinking: "off" }, "high", model)).toBe("low");
+    expect(resolve({}, resolve({}, "off", model), { reasoning: true })).toBe("low");
+  });
   it("uses an explicit setting when the model supports it", () => {
     expect(resolve({ thinking: "high" }, undefined, { reasoning: true })).toBe("high");
   });

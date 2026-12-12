@@ -30,6 +30,7 @@ export class WorkspaceService {
     registry: Pick<ActiveSessionRegistry, "list" | "withWorkspaceMutation" | "publishSessionEvent">;
     directories: DirectoryService;
     invalidateUsage: () => void;
+    onDeleted?: (ids: readonly string[]) => void;
   }) {}
 
   async validate(cwd: string): Promise<{ cwd: string }> {
@@ -45,7 +46,7 @@ export class WorkspaceService {
     const { registry, store, sessionsDir } = this.input;
     const prepare = async () => prepareSessionDeletion(
       (await workspaceHistoryInventory(store, sessionsDir)).filter((entry) => entry.cwd === cwd), {
-        sessionsDir, store, preserveSharedChildren: true,
+        sessionsDir, store, preserveSharedChildren: true, onDeleted: this.input.onDeleted,
         onRemoved: (sessionId) => registry.publishSessionEvent(sessionId, { type: "session_deleted", sessionId }),
       });
     const before = await prepare();

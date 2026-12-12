@@ -1810,6 +1810,170 @@ describe("session reducer", () => {
       expect(ended.tools[0]?.latestMessage).toBeUndefined();
     });
 
+    it.each([
+      { id: "t1", status: "complete", early: false },
+      { id: "follow-up", status: "error", early: false },
+      { id: "follow-up", status: "complete", early: true },
+      { id: "t1", status: "error", early: true },
+    ] as const)("settles every joined call on one $status report ($id, early=$early)", ({ id, status, early }) => {
+      const job = supervisorEvent();
+      const terminal = { ...job, status, latestMessage: "one report" };
+      let state = launchedState();
+      const result = {
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "subagent",
+        isError: false,
+        content: [{ type: "text", text: "admitted" }],
+        details: { mode: "single", background: true, job, sessionID: job.childSessionId, status: "running" },
+      };
+      state = reduceSessionEvent(state, toolEvent("tool_execution_start", id, "subagent"));
+      if (early) state = reduceSubagentSupervisorEvent(state, terminal);
+      state = reduceSessionEvent(state, {
+        type: "tool_execution_end",
+        toolCallId: id,
+        toolName: "subagent",
+        isError: false,
+        result,
+      } as never);
+      if (!early) state = reduceSubagentSupervisorEvent(state, terminal);
+      state = reduceSessionEvent(state, { type: "message_end", message: result } as never);
+      const snapshot = {
+        session: { id: "root", isStreaming: false },
+        subagents: [terminal],
+        messages: ["t1", id].flatMap((toolCallId, index) => [
+          {
+            id: `a${index}`,
+            role: "assistant",
+            content: [{ type: "toolCall", id: toolCallId, name: "subagent", arguments: {} }],
+          },
+          { ...result, id: `r${index}`, toolCallId },
+        ]),
+      };
+      for (const view of [state, fromSnapshot(snapshot), mergeSnapshot(state, snapshot)]) {
+        expect(view.tools.map((tool) => tool.toolCallId)).toEqual(["t1", id]);
+        expect(new Set(view.tools.map((tool) => tool.key)).size).toBe(2);
+        for (const tool of view.tools) {
+          expect(tool).toMatchObject({
+            launchId: job.launchId,
+            sessionId: job.childSessionId,
+            supervised: true,
+            running: false,
+            done: true,
+            error: status === "error",
+            latestMessage: "one report",
+          });
+        }
+        expect(reduceSubagentSupervisorEvent(view, job)).toBe(view);
+      }
+    });
+
+    it("keeps a rejected reused invocation separate from the admitted child's summary on refresh", () => {
+      const job = supervisorEvent();
+      const complete = { ...job, status: "complete" as const, latestMessage: "old answer" };
+      const call = (agent: string) => ({
+        role: "assistant",
+        content: [{ type: "toolCall", id: "t1", name: "subagent", arguments: { agent } }],
+      });
+      const result = { role: "toolResult", toolCallId: "t1", toolName: "subagent" };
+      const snapshot = {
+        session: { id: "root", isStreaming: false },
+        subagents: [complete],
+        messages: [
+          call("search"),
+          { ...result, details: { mode: "single", background: true, job }, content: [] },
+          call("missing"),
+          { ...result, isError: true, content: "Agent missing is disabled" },
+        ],
+      };
+      const live = reduceSubagentSupervisorEvent(launchedState(), complete);
+      for (const view of [fromSnapshot(snapshot), mergeSnapshot(live, snapshot)]) {
+        expect(view.tools).toMatchObject([
+          { latestMessage: "old answer", error: false, sessionId: job.childSessionId },
+          { latestMessage: "Agent missing is disabled", error: true, done: true, agentName: "missing" },
+        ]);
+        expect(view.tools[1]?.sessionId).toBeUndefined();
+        expect(view.tools[1]?.sessionLinks).toBeUndefined();
+        expect(view.tools[1]?.launchId).toBeUndefined();
+      }
+      // A reconnect between the second assistant entry and its failed result
+      // must not bind the first launch before the error even arrives.
+      const pending = mergeSnapshot(live, {
+        ...snapshot,
+        session: { id: "root", isStreaming: true },
+        messages: snapshot.messages.slice(0, -1),
+      });
+      expect(pending.tools[1]).toMatchObject({ running: true, agentName: "missing" });
+      const failed = reduceSessionEvent(pending, { type: "message_end", message: snapshot.messages.at(-1) } as never);
+      expect(failed.tools[1]?.sessionId).toBeUndefined();
+      expect(failed.tools[1]?.latestMessage).toBe("Agent missing is disabled");
+    });
+
+    it.each([
+      { old: "complete", fail: false },
+      { old: "complete", fail: true },
+      { old: "working", fail: false },
+      { old: "working", fail: true },
+    ] as const)(
+      "does not borrow an off-page $old launch before a reused ID is acknowledged (fail=$fail)",
+      ({ old, fail }) => {
+        const earlier = supervisorEvent({ status: old, latestMessage: "older answer" });
+        const next = supervisorEvent({
+          launchId: "later",
+          childSessionId: "child-2",
+          agentId: "experiment_0",
+          agent: "experiment",
+        });
+        const page = {
+          history: { cursor: "before-visible-window" },
+          session: { id: "root", isStreaming: true },
+          subagents: [earlier],
+          messages: [
+            {
+              role: "assistant",
+              id: "new-assistant",
+              content: [{ type: "toolCall", id: "t1", name: "subagent", arguments: { agent: next.agent } }],
+            },
+          ],
+        };
+        const prior = reduceSubagentSupervisorEvent(launchedState(), earlier);
+        for (let state of [fromSnapshot(page), mergeSnapshot(prior, page)]) {
+          const current = () => state.tools.find((tool) => tool.callEntryId === "new-assistant")!;
+          expect(current()).toMatchObject({ running: true, agentName: next.agent });
+          expect(current().sessionId).toBeUndefined();
+          expect(current().latestMessage).toBeUndefined();
+          state = reduceSessionEvent(state, toolEvent("tool_execution_start", "t1", "subagent"));
+          if (fail) {
+            state = reduceSessionEvent(state, {
+              type: "tool_execution_end",
+              toolName: "subagent",
+              toolCallId: "t1",
+              isError: true,
+              result: { content: [{ type: "text", text: "startup failed" }] },
+            } as never);
+            expect(current()).toMatchObject({ error: true, latestMessage: "startup failed" });
+            expect(current().sessionId).toBeUndefined();
+            expect(current().sessionLinks).toBeUndefined();
+          } else {
+            state = reduceSessionEvent(state, launchToolEnd(next));
+            state = reduceSubagentSupervisorEvent(state, { ...next, status: "complete", latestMessage: "new answer" });
+            expect(current()).toMatchObject({
+              done: true,
+              sessionId: next.childSessionId,
+              latestMessage: "new answer",
+            });
+          }
+          if (old === "working") {
+            expect(state.tools.find((tool) => tool.launchId === earlier.launchId)).toMatchObject({
+              sessionId: earlier.childSessionId,
+              running: true,
+              latestMessage: "older answer",
+            });
+          }
+        }
+      },
+    );
+
     it("keeps a pre-launch subagent tool error terminal", () => {
       const started = reduceSessionEvent(emptyState, toolEvent("tool_execution_start", "t1", "subagent"));
       const failed = reduceSessionEvent(started, {
@@ -2266,7 +2430,172 @@ describe("session reducer", () => {
     expect(state.tools[0]!.output).toBe("file.txt");
   });
 
-  it("pairs repeated snapshot results with the first matching call and retains unmatched results", () => {
+  it("keeps reused IDs separate across live calls, partial output, persistence and reconnect", () => {
+    let state = emptyState;
+    const messages = [];
+    const inlineUsage: ApiUsageRecordDto[] = [];
+    for (const name of ["first", "second"]) {
+      const args = { command: `echo ${name}` };
+      const assistant = {
+        role: "assistant",
+        id: `assistant-${name}`,
+        content: [{ type: "toolCall", id: "same", name: "shell", arguments: args }],
+      };
+      messages.push(assistant);
+      state = reduceSessionEvent(state, { type: "message_end", message: assistant } as never);
+      state = reduceSessionEvent(state, {
+        type: "entry_appended",
+        entry: { type: "message", id: assistant.id, message: assistant },
+      } as never);
+      state = reduceSessionEvent(state, { ...toolEvent("tool_execution_start", "same", "shell"), args } as never);
+      state = reduceSessionEvent(state, {
+        type: "tool_execution_update",
+        toolCallId: "same",
+        toolName: "shell",
+        partialResult: { content: [{ type: "text", text: `running ${name}` }] },
+      } as never);
+      expect(state.tools.at(-1)).toMatchObject({ args: `echo ${name}`, output: `running ${name}` });
+      const result = {
+        id: `result-${name}`,
+        role: "toolResult",
+        toolCallId: "same",
+        toolName: "shell",
+        isError: name === "first",
+        content: [{ type: "text", text: name }],
+      };
+      messages.push(result);
+      state = reduceSessionEvent(state, {
+        ...toolEvent("tool_execution_end", "same", "shell"),
+        result,
+        isError: result.isError,
+      } as never);
+      state = reduceSessionEvent(state, { type: "message_end", message: result } as never);
+      const record = { ...usageRecord(result.id, { kind: "tool", toolCallId: "same" }), source: "tool" as const };
+      inlineUsage.push(record);
+      state = reduceSessionEvent(state, {
+        type: "entry_appended",
+        entry: { type: "message", id: result.id, message: result },
+        apiUsageRecord: record,
+      } as never);
+    }
+    const reconnected = mergeSnapshot(state, {
+      session: { id: "s", isStreaming: false },
+      messages,
+      subagents: [],
+      inlineUsage,
+    });
+    for (const view of [state, reconnected]) {
+      expect(view.tools.map((tool) => tool.apiUsage?.id)).toEqual(["result-first", "result-second"]);
+      expect(view.tools).toMatchObject([
+        {
+          args: "echo first",
+          output: "first",
+          error: true,
+          resultEntryId: "result-first",
+          callEntryId: "assistant-first",
+        },
+        {
+          args: "echo second",
+          output: "second",
+          error: false,
+          resultEntryId: "result-second",
+          callEntryId: "assistant-second",
+        },
+      ]);
+      expect(new Set(view.tools.map((tool) => tool.key)).size).toBe(2);
+    }
+  });
+
+  it("does not overwrite a failed assistant's tool with a new turn using the same ID", () => {
+    const call = (name: string) => ({
+      role: "assistant",
+      id: name,
+      stopReason: name === "failed" ? "error" : "toolUse",
+      content: [{ type: "toolCall", id: "same", name: "shell", arguments: { command: name } }],
+    });
+    let state = reduceSessionEvent(emptyState, { type: "message_end", message: call("failed") } as never);
+    state = reduceSessionEvent(state, { type: "message_end", message: call("new") } as never);
+    state = reduceSessionEvent(state, {
+      ...toolEvent("tool_execution_start", "same", "shell"),
+      args: { command: "new" },
+    } as never);
+    expect(state.tools).toMatchObject([
+      { args: "failed", interrupted: true },
+      { args: "new", running: true },
+    ]);
+    const hydrated = fromSnapshot({
+      session: { id: "s", isStreaming: true },
+      messages: [call("failed"), call("new")],
+    });
+    expect(hydrated.tools).toMatchObject([
+      { args: "failed", interrupted: true },
+      { args: "new", running: true },
+    ]);
+  });
+
+  it("closes a missing result at the next assistant batch instead of reusing its row", () => {
+    let state = emptyState;
+    for (const id of ["old", "new"]) {
+      state = reduceSessionEvent(state, {
+        type: "message_start",
+        message: { role: "assistant", id, content: [] },
+      } as never);
+      state = reduceSessionEvent(state, {
+        type: "message_end",
+        message: {
+          role: "assistant",
+          id,
+          content: [{ type: "toolCall", id: "call", name: "read", arguments: { path: id } }],
+        },
+      } as never);
+      state = reduceSessionEvent(state, toolEvent("tool_execution_start", "call", "read"));
+    }
+    expect(state.tools).toMatchObject([
+      { args: "old", interrupted: true },
+      { args: "new", running: true },
+    ]);
+  });
+
+  it("preserves separate supervisor launches even when both calls are outside the transcript window", () => {
+    const state = fromSnapshot({
+      session: { id: "root", isStreaming: false },
+      messages: [],
+      subagents: [supervisorEvent(), supervisorEvent({ launchId: "second", childSessionId: "other" })],
+    });
+    expect(state.tools.map((tool) => tool.sessionId)).toEqual(["child-0", "other"]);
+    expect(new Set(state.tools.map((tool) => tool.key)).size).toBe(2);
+  });
+
+  it("routes reused subagent call IDs by launch even when the first child finishes last", () => {
+    const a = supervisorEvent();
+    const b = supervisorEvent({ launchId: "launch-2", childSessionId: "child-2", agentId: "search_2" });
+    let state = emptyState;
+    const messages = [];
+    for (const job of [a, b]) {
+      const end = launchToolEnd(job) as unknown as { result: object };
+      messages.push(
+        { role: "assistant", content: [{ type: "toolCall", id: "t1", name: "subagent", arguments: {} }] },
+        { role: "toolResult", toolCallId: "t1", toolName: "subagent", ...end.result },
+      );
+      state = reduceSessionEvent(state, toolEvent("tool_execution_start", "t1", "subagent"));
+      state = reduceSessionEvent(state, launchToolEnd(job));
+    }
+    const complete = { ...a, status: "complete" as const, latestMessage: "first answer" };
+    state = reduceSubagentSupervisorEvent(state, complete);
+    const stale = { ...b, launchId: "older-period", status: "error" as const };
+    expect(reduceSubagentSupervisorEvent(state, stale)).toBe(state);
+    for (const view of [
+      state,
+      mergeSnapshot(state, { session: { id: "root", isStreaming: false }, messages, subagents: [complete, b] }),
+    ]) {
+      expect(view.tools).toMatchObject([
+        { sessionId: a.childSessionId, done: true, latestMessage: "first answer" },
+        { sessionId: b.childSessionId, running: true },
+      ]);
+    }
+  });
+
+  it("pairs same-batch duplicate IDs by tool name and retains unmatched results", () => {
     const state = fromSnapshot({
       runtimeConfigurationGeneration: 0,
       session: { id: "s1", cwd: "/p", isStreaming: false, status: "ready" },
@@ -2295,11 +2624,11 @@ describe("session reducer", () => {
         resultEntryId: "result-2",
         error: true,
       }),
-      expect.objectContaining({ key: "duplicate", name: "bash", interrupted: true }),
+      expect.objectContaining({ name: "bash", output: "First result", resultEntryId: "result-1" }),
       expect.objectContaining({ key: "orphan", output: "Updated orphan", resultEntryId: "orphan-2" }),
       expect.objectContaining({ key: "5", output: "Unidentified", resultEntryId: "missing-id" }),
     ]);
-    expect(state.tools[1]?.output).toBeUndefined();
+    expect(state.tools[1]?.key).not.toEqual(state.tools[0]?.key);
     expect(state.tools[3]?.toolCallId).toBeUndefined();
   });
 

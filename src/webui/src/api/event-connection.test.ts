@@ -25,6 +25,32 @@ const flush = async () => {
 };
 
 describe("one physical event connection", () => {
+  it("bounds page replacements and admits a waiting view after unsubscribe without reconnecting", async () => {
+    const f = fixture();
+    const received: string[] = [];
+    const failed: number[] = [];
+    const releases = Array.from({ length: 257 }, (_, index) =>
+      f.connection.subscribe(String(index), `/api/sessions/${index}/events`, {
+        onEvent: (event) => received.push(String(event)),
+        onError: () => failed.push(index),
+      }),
+    );
+    try {
+      f.emit(0, { type: "connected", id: "channel", bootId: "boot" });
+      await flush();
+      expect(f.requests.at(-1)?.body.subscriptions).toHaveLength(256);
+      expect(failed).toEqual([256]);
+      releases[0]!();
+      await flush();
+      expect(f.requests.at(-1)?.body.subscriptions.at(-1)?.id).toBe("256");
+      f.emit(0, { type: "event", id: "256", bootId: "boot", event: "ready" });
+      expect(received).toEqual(["ready"]);
+      expect(f.sources).toHaveLength(1);
+    } finally {
+      f.connection.close();
+    }
+  });
+
   it.each(["stream-error", "end"])(
     "recovers a logical %s while healthy peers and heartbeats keep the socket open",
     async (type) => {

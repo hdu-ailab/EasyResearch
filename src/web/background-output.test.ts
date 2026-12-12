@@ -43,6 +43,43 @@ async function fixture(bytes: string | Uint8Array = "", watch?: WatchImplementat
 }
 
 describe("bounded durable shell output", () => {
+  it("cleans up only acknowledged terminal output after both root and child are deleted", async () => {
+    const f = await fixture("retained bytes");
+    const unrelated = join(f.directory, "project.txt");
+    await writeFile(unrelated, "untouched");
+    const deleted = [f.root, f.record.sessionID];
+    const save = (patch: object) => writeFile(f.recordPath, JSON.stringify({ ...f.record,
+      result: { status: "completed", exitCode: 0 }, worker: undefined, ...patch }));
+    for (const patch of [{ pending: true }, { result: undefined }, { handoff: {} }, { file: unrelated }]) {
+      await save(patch);
+      f.service.removeDeleted(deleted);
+      expect(await readFile(f.file, "utf8")).toBe("retained bytes");
+    }
+    await save({});
+    f.service.removeDeleted([f.root]);
+    expect(await readFile(f.file, "utf8")).toBe("retained bytes");
+    f.service.removeDeleted(deleted);
+    f.service.removeDeleted(deleted);
+    await expect(readFile(f.file)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(f.recordPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(unrelated, "utf8")).toBe("untouched");
+  });
+
+  it("requires the matching worker receipt and preserves an unverified capture set", async () => {
+    const f = await fixture("terminal output");
+    const resultPath = join(f.directory, `${f.id}.result`);
+    const token = "a".repeat(64);
+    const removed = [f.root, f.record.sessionID];
+    await writeFile(f.recordPath, JSON.stringify({ ...f.record, worker: { ...f.record.worker, resultPath, token },
+      result: { status: "completed", exitCode: 0 } }));
+    await writeFile(resultPath, JSON.stringify({ version: 1, token: "other" }));
+    f.service.removeDeleted(removed);
+    expect(await readFile(f.file, "utf8")).toBe("terminal output");
+    await writeFile(resultPath, JSON.stringify({ version: 1, token }));
+    f.service.removeDeleted(removed);
+    for (const path of [resultPath, f.file, f.recordPath]) await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("reads exact byte-cursor chunks without splitting or duplicating Unicode", async () => {
     const f = await fixture("A😀中BéC");
     let cursor = 0;

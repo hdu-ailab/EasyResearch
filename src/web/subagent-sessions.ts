@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { isSystemTranscriptMessage } from "../runtime/json-session-event";
 import { readAgentAliases } from "../subagent/agent-alias";
-import { readSubagentJournal } from "../subagent/job-journal";
+import { readSubagentJournal, type InternalSubagentJob } from "../subagent/job-journal";
+import { BACKGROUND_INPUT } from "../subagent/background-periods";
 import { AGENT_STATUS_TYPE } from "../subagent/notifications";
 import type { RecoverySessionStore } from "../subagent/recovery";
 import { readSubagentSessionLinks } from "../subagent/session-links";
@@ -29,7 +30,7 @@ interface ReadonlySubagentSession {
   getSessionFile(): string | undefined;
   getCwd(): string;
   getSessionName(): string | undefined;
-  getBranch(): Array<{ type: string; id?: string; message?: AgentMessage }>;
+  getBranch(): Array<{ type: string; id?: string; message?: AgentMessage; customType?: string; details?: unknown }>;
 }
 
 interface RecoverySessionManager extends ReadonlySubagentSession {
@@ -372,9 +373,10 @@ export class SubagentSessionService {
       paths.add(sessionPath);
       pathsBySession.set(childSessionId, paths);
     };
-    const latestAt = (childSessionId: string, sessionPath: string): string | undefined => {
+    const latestAt = (childSessionId: string, sessionPath: string, period?: InternalSubagentJob): string | undefined => {
       try {
-        return latestAssistantText(branchMessages(this.open(sessionPath, childSessionId, parent.cwd)));
+        const messages = branchMessages(this.open(sessionPath, childSessionId, parent.cwd), period);
+        return latestAssistantText(messages, !!period?.background);
       } catch (error) {
         if (error instanceof SubagentSessionNotFoundError) return undefined;
         throw error;
@@ -389,9 +391,11 @@ export class SubagentSessionService {
         || (job.status !== "working" && job.status !== "complete" && job.status !== "error")
       ) continue;
       rememberPath(job.childSessionId, job.sessionPath);
-      const latestMessage = job.latestAssistantText?.trim()
+      // A period can legitimately have no text. The child file also contains
+      // other periods, so only legacy jobs may fall back to its latest reply.
+      const latestMessage = job.backgroundResult || job.latestAssistantText?.trim()
         ? job.latestAssistantText
-        : latestAt(job.childSessionId, job.sessionPath);
+        : latestAt(job.childSessionId, job.sessionPath, job);
       summaries.push({
         launchId: job.launchId,
         ownerSessionId: job.ownerSessionId,
@@ -478,9 +482,18 @@ function usageWarning(summary: SubagentSessionSummaryDto): ApiUsageStatisticsDto
   };
 }
 
-function branchMessages(session: ReadonlySubagentSession): AgentMessage[] {
+function branchMessages(session: ReadonlySubagentSession, period?: InternalSubagentJob): AgentMessage[] {
   try {
-    return branchMessagesFromEntries(session.getBranch());
+    const branch = session.getBranch();
+    if (!period?.background || !period.continuation) return branchMessagesFromEntries(branch);
+    // A working continuation can share a file with many earlier periods.
+    // Do not guess its boundary from timestamps or a reused tool call ID.
+    const inputs = new Set(period.inputAdmissions?.map(input => `subagent-input:${input.inputID}`));
+    const start = branch.findLastIndex(entry => entry.type === "custom_message"
+      && entry.customType === BACKGROUND_INPUT && isObject(entry.details)
+      && entry.details.ownerSessionID === session.getSessionId()
+      && typeof entry.details.inputID === "string" && inputs.has(entry.details.inputID));
+    return start < 0 ? [] : branchMessagesFromEntries(branch.slice(start + 1));
   } catch {
     throw notFound(session.getSessionId());
   }
@@ -509,7 +522,7 @@ function isAgentMessage(message: unknown): message is AgentMessage {
   return typeof message.role === "string" && message.role.length > 0;
 }
 
-function latestAssistantText(messages: readonly AgentMessage[]): string | undefined {
+function latestAssistantText(messages: readonly AgentMessage[], onlyLast = false): string | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (!message || message.role !== "assistant" || !Array.isArray(message.content)) continue;
@@ -519,6 +532,7 @@ function latestAssistantText(messages: readonly AgentMessage[]): string | undefi
       .map((block) => block.text)
       .join("\n\n");
     if (text) return text;
+    if (onlyLast) return undefined;
   }
   return undefined;
 }

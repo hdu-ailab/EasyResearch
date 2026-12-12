@@ -1,5 +1,6 @@
 import type { SessionTreeNode } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
+import { scheduleTimeout } from "../runtime/long-timeout";
 import { isAbsolute, relative, sep } from "node:path";
 import type {
   ActiveSessionDto,
@@ -31,7 +32,7 @@ import { attachEventLogger } from "./event-logger";
 import type { Logger } from "../runtime/logger";
 import { createNoopFileWatcherFactory, type FileWatcher, type FileWatcherFactory } from "./file-watcher";
 import type { ManualCompactionAcceptedState } from "./manual-compaction";
-import type { SessionHistoryTarget } from "./session-deletion";
+import { SessionHistoryConflictError, type SessionHistoryTarget } from "./session-deletion";
 import { LlmRetryError } from "../runtime/llm-recovery";
 import { ContextManagementError } from "./context-management";
 import type { ContextEditRequestDto, ContextItemTextDto, ContextPreviewDto, ContextSnapshotDto } from "./context-contracts";
@@ -95,7 +96,7 @@ interface ActiveRecord {
   stopPromise: Promise<void> | null;
   stopNotified: boolean;
   fileWatcherClosed: boolean;
-  idleTimer: ReturnType<typeof setTimeout> | null;
+  idleTimer: (() => void) | null;
   supervisorActive: boolean;
   rootActivityRevision: number;
   closing: boolean;
@@ -296,17 +297,15 @@ export class ActiveSessionRegistry {
    * model/auth preflight failure), and no `agent_settled` follows then;
    * pre-marking `running` here would leave an idle session stuck `running`.
    */
-  async prompt(id: string, message: string): Promise<void> {
+  async prompt(id: string, message: string): Promise<void | "handled"> {
     if (this.shuttingDown) throw new SessionRegistryShuttingDownError();
     return this.withMutation(id, async (record) => {
       this.clearIdleTimer(record);
       try {
-        await record.client.prompt(message);
-      } catch (error) {
+        return await record.client.prompt(message);
+      } finally {
         if (record.dto.status === "ready") this.scheduleIdleStop(record);
-        throw error;
       }
-      if (record.dto.status === "ready") this.scheduleIdleStop(record);
     });
   }
 
@@ -574,6 +573,16 @@ export class ActiveSessionRegistry {
       throw new UnknownSessionError(`Unknown session: ${id}`);
     }
     return this.runLifecycle({ id, path: record.sessionPath, kind: "restart" }, async () => {
+      // A new session has a reserved name but may have no history to reopen yet.
+      if (record.sessionPath) {
+        try { this.validateOpen?.({ cwd: record.cwd, sessionPath: record.sessionPath, sessionId: id }); }
+        catch (error) {
+          if (error instanceof UnknownSessionError && record.historyMayBeMissing && !existsSync(record.sessionPath)) {
+            throw new SessionHistoryConflictError("Send a message before restarting this session.");
+          }
+          throw error;
+        }
+      }
       const pending = this.reserveLaunch({
         cwd: record.cwd,
         sessionPath: record.sessionPath,
@@ -690,11 +699,14 @@ export class ActiveSessionRegistry {
     if (!record) throw new UnknownSessionError(`Unknown session: ${id}`);
     this.subscriptions.set(id, record.listeners);
     record.listeners.add(listener);
+    this.reconcileIdleLease(record);
     const listeners = record.listeners;
     return () => {
       listeners.delete(listener);
       if (!listeners.size) this.idleDeliveries.delete(listeners);
       if (listeners.size === 0 && this.subscriptions.get(id) === listeners) this.subscriptions.delete(id);
+      const live = this.records.get(id);
+      if (live?.listeners === listeners) this.reconcileIdleLease(live);
     };
   }
 
@@ -1059,7 +1071,7 @@ export class ActiveSessionRegistry {
 
   private clearIdleTimer(record: ActiveRecord): void {
     if (record.idleTimer === null) return;
-    clearTimeout(record.idleTimer);
+    record.idleTimer();
     record.idleTimer = null;
   }
 
@@ -1071,7 +1083,7 @@ export class ActiveSessionRegistry {
   private scheduleIdleStop(record: ActiveRecord): void {
     this.clearIdleTimer(record);
     if (this.idleTimeoutMs < 0 || !this.canIdleStop(record)) return;
-    record.idleTimer = setTimeout(() => {
+    record.idleTimer = scheduleTimeout(this.idleTimeoutMs, () => {
       record.idleTimer = null;
       if (this.records.get(record.dto.id) === record && this.canIdleStop(record)) {
         void this.stop(record.dto.id).catch((error: unknown) => {
@@ -1081,7 +1093,7 @@ export class ActiveSessionRegistry {
           });
         });
       }
-    }, this.idleTimeoutMs);
+    });
   }
 
   private reconcileIdleLease(record: ActiveRecord): void {
@@ -1094,6 +1106,7 @@ export class ActiveSessionRegistry {
 
   private canIdleStop(record: ActiveRecord): boolean {
     return record.dto.status === "ready"
+      && !(record.historyMayBeMissing && record.listeners.size > 0 && record.sessionPath && !existsSync(record.sessionPath))
       && !record.closing
       && !this.workspaceBlocked(record.cwd)
       && !this.conflictingOperation(record.dto.id, record.sessionPath)

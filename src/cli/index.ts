@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,7 +34,7 @@ import { copyPiRuntimeAssets } from "./runtime-assets";
 export { copyPiRuntimeAssets } from "./runtime-assets";
 import { consumeNpmProvenance, NPM_PROVENANCE_ENV, type NpmProvenance } from "../runtime/npm-update-provenance";
 import { parseNpmUpdateServeRequest } from "./npm-update-entry";
-import { reclaimNpmUpdateArtifacts, registerNpmArtifactProcess } from "./npm-update-artifact";
+import { hashNpmArtifact, reclaimNpmUpdateArtifacts, registerNpmArtifactProcess } from "./npm-update-artifact";
 
 export interface CliDependencies {
   serve: (host: string, port: number) => Promise<number>;
@@ -106,31 +107,28 @@ export function hasHelpFlag(argv: string[]): boolean {
  * Compiled binaries hold an exclusive lock on the executable file and
  * silently fail when they spawn a second instance of themselves. Work
  * around it by copying the binary under `<agentDir>/bin` and spawning the
- * copy. The copy is refreshed only when the source binary changes
- * (size + mtime stamp).
+ * copy. Verify the physical bytes, not just a potentially stale source stamp.
  */
-export function daemonBinaryPath(agentDir: string): string {
+export async function daemonBinaryPath(agentDir: string): Promise<string> {
   const source = process.execPath;
   const binDir = join(agentDir, "bin");
   mkdirSync(binDir, { recursive: true });
   copyPiRuntimeAssets(agentDir);
   const target = join(binDir, process.platform === "win32" ? "easyresearch-daemon.exe" : "easyresearch-daemon");
-  const stampPath = join(binDir, ".daemon-source-stamp");
   try {
-    const srcStat = statSync(source);
-    const stamp = existsSync(stampPath) ? readFileSync(stampPath, "utf8") : "";
-    if (stamp === `${srcStat.size}:${srcStat.mtimeMs}` && existsSync(target)) return target;
+    const deadline = AbortSignal.timeout(30_000);
+    const digest = await hashNpmArtifact(source, deadline);
+    const copy = lstatSync(target, { throwIfNoEntry: false });
+    if (copy?.isFile() && copy.size === statSync(source).size
+      && (process.platform === "win32" || (copy.mode & 0o500) === 0o500)
+      && await hashNpmArtifact(target, deadline) === digest) return target;
+    const staging = `${target}.${randomUUID()}.tmp`;
+    copyFileSync(source, staging, constants.COPYFILE_EXCL);
     try {
-      copyFileSync(source, target);
-    } catch {
-      // A running daemon copy may hold the target inode, making an in-place
-      // overwrite fail. Replace it by inode: unlink (legal on POSIX even for
-      // running executables) then copy fresh.
-      rmSync(target, { force: true });
-      copyFileSync(source, target);
-    }
-    chmodSync(target, 0o755);
-    writeFileSync(stampPath, `${srcStat.size}:${srcStat.mtimeMs}`);
+      chmodSync(staging, 0o755);
+      if (await hashNpmArtifact(staging, deadline) !== digest) throw new Error("Executable changed during copy.");
+      renameSync(staging, target);
+    } finally { rmSync(staging, { force: true }); }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`Unable to prepare the daemon executable at ${target}: ${message}`);
@@ -404,10 +402,11 @@ async function runRuntimeEntry(args: string[]): Promise<void> {
     spawnBackground: async (host, port, environment, transitionLease) => {
       const agentDir = defaultAgentDir();
       const embedded = isEmbeddedBuild();
-      const daemon = embedded ? daemonBinaryPath(agentDir) : process.execPath;
+      const daemon = embedded ? await daemonBinaryPath(agentDir) : process.execPath;
       await startCliDaemon({
         agentDir,
         daemonExecutable: daemon,
+        expectedVersion: embeddedPackageVersion(),
         sourceExecutable: process.execPath,
         sourceEntry: fileURLToPath(import.meta.url),
         embedded,

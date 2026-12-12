@@ -290,6 +290,25 @@ describe("copy-on-save agent resources (ADR-058)", () => {
     expect(onDisk).toContain("description: edited");
   });
 
+  it.each(["Research Assistant", "research-assistant.md", "search"])("refuses to shadow %s through Add", async (name) => {
+    const { agentDir, config } = tempConfig();
+    await expect(createGlobalAgent(config, name)).rejects.toMatchObject({ status: 409 });
+    expect(existsSync(join(agentDir, "agents", `${name.replace(/\.md$/, "")}.md`))).toBe(false);
+  });
+
+  it("preserves a concurrently created Agent instead of replacing it with a template", async () => {
+    const { agentDir, config } = tempConfig();
+    mkdirSync(join(agentDir, "agents"), { recursive: true });
+    const path = join(agentDir, "agents", "reviewer.md");
+    const pending = createGlobalAgent(config, "reviewer");
+    writeFileSync(path, "original", { flag: "wx" });
+    await expect(pending).rejects.toMatchObject({ status: 409 });
+    expect(readFileSync(path, "utf8")).toBe("original");
+    const pair = await Promise.allSettled([createGlobalAgent(config, "new"), createGlobalAgent(config, "new")]);
+    expect(pair.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    expect(pair.find(result => result.status === "rejected")).toMatchObject({ reason: { status: 409 } });
+  });
+
   it("notifies only after validated full Agent saves and creates", async () => {
     const agentDir = mkdtempSync(join("/dev/shm", "easyresearch-agent-res-"));
     tempDirs.push(agentDir);

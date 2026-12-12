@@ -782,6 +782,14 @@ describe("api transport", () => {
     expect(JSON.parse(init.body as string)).toEqual({ message: "hello" });
   });
 
+  it("distinguishes an explicitly handled command from ordinary admission", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true, handled: true }));
+    await expect(sendPrompt("s1", "/local")).resolves.toEqual({ handled: true });
+    await expect(sendPrompt("s1", "/template")).resolves.toBeUndefined();
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true, handled: "true" }));
+    await expect(sendPrompt("s1", "/local")).rejects.toMatchObject({ status: 502 });
+  });
+
   it("getSessionCommands GETs the session commands endpoint", async () => {
     fetchMock.mockResolvedValueOnce(
       new Response(

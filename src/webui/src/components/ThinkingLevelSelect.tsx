@@ -1,4 +1,9 @@
-import { EXTENDED_THINKING_LEVELS, getSupportedThinkingLevels } from "../../../thinking-levels";
+import {
+  EXTENDED_THINKING_LEVELS,
+  getSupportedThinkingLevels,
+  isThinkingLevel,
+  supportedThinkingLevel,
+} from "../../../thinking-levels";
 import type { ModelOption } from "../api/parsers";
 
 export function thinkingLevelsForModel(
@@ -7,7 +12,7 @@ export function thinkingLevelsForModel(
   automaticModel = false,
 ): readonly string[] {
   const levels = model || !automaticModel ? [...getSupportedThinkingLevels(model)] : [...EXTENDED_THINKING_LEVELS];
-  if (current && !levels.includes(current)) levels.unshift(current);
+  if (!model && current && !levels.includes(current)) levels.unshift(current);
   return levels;
 }
 
@@ -37,7 +42,7 @@ export function ThinkingLevelSelect({
       data-component="thinking-level-select"
       id={id}
       aria-label={ariaLabel}
-      value={value}
+      value={isThinkingLevel(value) ? supportedThinkingLevel(value, levels) : value}
       onChange={(event) => onChange(event.target.value)}
       disabled={disabled}
       className={

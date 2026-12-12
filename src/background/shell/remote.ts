@@ -2,7 +2,7 @@ import { closeSync, fsyncSync, openSync, writeSync } from "node:fs";
 import type { ShellProcess } from "./process";
 import { captureOutput } from "./storage";
 import type { ManagedRemoteOperation, ShellInput, ShellResult } from "./types";
-import { scheduleShellTimeout } from "./timer";
+import { scheduleTimeout } from "../../runtime/long-timeout";
 
 export function startRemoteOperation(input: ShellInput, file: string, operation: ManagedRemoteOperation): ShellProcess {
   const fd = openSync(file, "wx", 0o600);
@@ -45,6 +45,6 @@ export function startRemoteOperation(input: ShellInput, file: string, operation:
     // The transport must resolve only after its remote cancellation/stream cleanup.
     return done.then(() => undefined);
   };
-  if (input.background && input.timeout) cancelTimer = scheduleShellTimeout(input.timeout, () => { void stop("timeout"); });
+  if (input.background && input.timeout) cancelTimer = scheduleTimeout(input.timeout, () => { void stop("timeout"); });
   return { done, stop };
 }

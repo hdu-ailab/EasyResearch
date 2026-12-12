@@ -1,5 +1,5 @@
 import { isEventSubscriptionPath } from "../../../web/event-channel-contract";
-import { EventConnection, type EventListener } from "./event-connection";
+import { EVENT_CHANNEL_CAPACITY, EventConnection, type EventListener } from "./event-connection";
 
 export interface EventPort {
   onmessage: ((event: MessageEvent) => void) | null;
@@ -33,6 +33,7 @@ export function createEventWorkerBroker(
   const now = options.now ?? Date.now;
   const encoder = new TextEncoder();
   const peers = new Set<Peer>();
+  let subscriptionCount = 0;
   let sequence = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -111,15 +112,25 @@ export function createEventWorkerBroker(
         return;
       }
       if (data.type !== "subscribe" || !isEventSubscriptionPath(data.path) || peer.subscriptions.has(data.id)) return;
-      if (peer.subscriptions.size >= 64) {
-        drop(peer);
+      if (peer.subscriptions.size >= 64 || subscriptionCount >= EVENT_CHANNEL_CAPACITY) {
+        // A disconnected port would replay the same oversized set indefinitely.
+        try {
+          peer.port.postMessage({ type: "capacity" });
+        } catch {
+          drop(peer);
+        }
         return;
       }
       const listener: EventListener = {
         onEvent: (event) => enqueue(peer, { type: "event", id: data.id, event }),
         onError: () => enqueue(peer, { type: "error", id: data.id }),
       };
-      peer.subscriptions.set(data.id, connection.subscribe(`${peer.prefix}-${data.id}`, data.path, listener));
+      const unsubscribe = connection.subscribe(`${peer.prefix}-${data.id}`, data.path, listener);
+      subscriptionCount++;
+      peer.subscriptions.set(data.id, () => {
+        subscriptionCount--;
+        unsubscribe();
+      });
     };
     port.onmessageerror = () => drop(peer);
     port.start();

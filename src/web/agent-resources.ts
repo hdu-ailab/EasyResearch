@@ -8,7 +8,7 @@ import {
   enumerateSkillDescriptors,
   fingerprintSkillRoot,
 } from "../runtime/resource-fingerprint";
-import { discoverGlobalAgents, type AgentConfig } from "../subagent/agents";
+import { discoverGlobalAgents, invalidAgentField, isReservedAgentName, type AgentConfig } from "../subagent/agents";
 import type { AgentResourceDto, SkillResourceDto } from "./contracts";
 import type { ConfigFileService } from "./config-files";
 import { ConfigServiceError } from "./config-files";
@@ -27,33 +27,12 @@ function globalAgentPath(config: ConfigFileService, agent: Pick<AgentConfig, "na
   return target;
 }
 
-function invalidFrontmatter(field: string): never {
-  throw new ConfigServiceError(400, `Invalid Agent Markdown ${field} frontmatter`);
-}
-
-function validateNameList(field: string, value: unknown, allowEmptyValue: boolean): void {
-  if (value === undefined || (allowEmptyValue && value === null)) return;
-  if (
-    !Array.isArray(value) ||
-    value.some((item) => typeof item !== "string" || item.trim().length === 0)
-  ) {
-    invalidFrontmatter(field);
-  }
-}
-
 function validateKnownFrontmatter(frontmatter: Record<string, unknown>, filenameIdentity: string): void {
   if (frontmatter.name !== filenameIdentity) {
     throw new ConfigServiceError(400, "Agent frontmatter name must match its filename");
   }
-  if (frontmatter.description !== undefined && typeof frontmatter.description !== "string") {
-    invalidFrontmatter("description");
-  }
-  if (frontmatter.enable !== undefined && typeof frontmatter.enable !== "boolean") {
-    invalidFrontmatter("enable");
-  }
-  validateNameList("tools", frontmatter.tools, true);
-  validateNameList("skills", frontmatter.skills, true);
-  validateNameList("subagents", frontmatter.subagents, false);
+  const field = invalidAgentField(frontmatter);
+  if (field) throw new ConfigServiceError(400, `Invalid Agent Markdown ${field} frontmatter`);
 }
 
 export async function validateAgentMarkdown(
@@ -116,15 +95,16 @@ export async function writeGlobalAgent(config: ConfigFileService, name: string, 
 }
 
 export async function createGlobalAgent(config: ConfigFileService, name: string): Promise<AgentResourceDto> {
-  const trimmed = name.trim().replace(/\.md$/i, "");
+  const trimmed = name.trim().replace(/\.md$/i, "").trim();
   if (!trimmed || trimmed.includes("/") || trimmed.includes("\\") || trimmed === "." || trimmed === "..") {
     throw new ConfigServiceError(400, "invalid agent name");
   }
-  const path = join(config.globalRoot, "agents", `${trimmed}.md`);
-  if (existsSync(path)) throw new ConfigServiceError(409, `agent already exists: ${trimmed}`);
+  if (isReservedAgentName(trimmed) || (await listGlobalAgents(config)).some(agent => agent.name === trimmed)) {
+    throw new ConfigServiceError(409, `agent already exists: ${trimmed}`);
+  }
   const content = starterAgentMarkdown(trimmed);
   await validateAgentMarkdown(trimmed, content);
-  await config.write({ scope: "global", path: `agents/${trimmed}.md`, content });
+  await config.createGlobalResource(`agents/${trimmed}.md`, content);
   return readGlobalAgent(config, trimmed);
 }
 

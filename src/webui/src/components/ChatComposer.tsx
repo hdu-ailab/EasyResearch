@@ -1,6 +1,7 @@
 import { AtSign, FileText, Slash, Sparkles, Square, X } from "lucide-react";
 import {
   forwardRef,
+  type SetStateAction,
   useCallback,
   useEffect,
   useId,
@@ -30,6 +31,9 @@ import { useComposerFiles } from "./composer/useComposerFiles";
 import { useDraftInput } from "./composer/useDraftInput";
 import { ActionGlyph } from "./studio/ActionGlyph";
 
+// biome-ignore lint/suspicious/noConfusingVoidType: Synchronous view commands return void; HTTP admission reports rejection asynchronously.
+type Submission = void | Promise<"rejected" | undefined>;
+
 export interface ChatComposerProps {
   showResearchStarters?: boolean;
   onDiscoverSkills?: () => void;
@@ -40,9 +44,9 @@ export interface ChatComposerProps {
   streaming: boolean;
   /** Owned work can be stopped while the model is paused awaiting recovery. */
   canAbort?: boolean;
-  onSend: (text: string) => void;
+  onSend: (text: string) => Submission;
   /** Slash commands execute immediately; Skill context is sent through onSend. */
-  onCommand?: (command: SkillCommandDto, args: string) => void;
+  onCommand?: (command: SkillCommandDto, args: string) => Submission;
   onAbort: () => void;
   /** Public slash commands of the current session agent; popover hidden when empty. */
   commands?: SkillCommandDto[];
@@ -78,7 +82,13 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
   const { t } = useI18n();
   const activity = useViewActivityRef();
   const { visible, interactive } = activity.current;
-  const [draft, setDraft] = useState<ComposerDraft>({ text: "", references: [] });
+  const [{ draft, unsent }, updateDraft] = useState<{ draft: ComposerDraft; unsent: ComposerDraft[] }>({
+    draft: { text: "", references: [] },
+    unsent: [],
+  });
+  const setDraft = useCallback((edit: SetStateAction<ComposerDraft>) => {
+    updateDraft((state) => ({ ...state, draft: typeof edit === "function" ? edit(state.draft) : edit }));
+  }, []);
   const { text } = draft;
   const [selectionStart, setSelectionStart] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -177,7 +187,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
         setDismissed(true);
       },
     }),
-    [disabled, activity],
+    [disabled, activity, setDraft],
   );
 
   useLayoutEffect(() => {
@@ -229,16 +239,33 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
       : commands.filter((command) => command.source === "skill" && command.name.toLowerCase().includes(query));
   }, [file?.skillQuery, commands]);
 
-  const executeCommand = (command: SkillCommandDto, args: string) => {
-    setDraft({ text: "", references: [] });
+  const submitDraft = (send: () => Submission) => {
+    // The unique empty draft is the receipt for this edit, even if several steers
+    // are outstanding. Never reconstruct reference ranges from the wire prompt.
+    const cleared: ComposerDraft = { text: "", references: [] };
+    setDraft(cleared);
     setSelectionStart(0);
     setPendingFocus(true);
-    if (onCommand) {
-      onCommand(command, args);
-      return;
-    }
-    const invocation = slashInvocation(command);
-    onSend(args ? `${invocation} ${args}` : invocation);
+    setDismissed(true);
+    const restore = () => {
+      const editing = composing.current;
+      updateDraft((state) =>
+        !editing && state.draft === cleared ? { ...state, draft } : { ...state, unsent: [...state.unsent, draft] },
+      );
+    };
+    const result = send();
+    if (result)
+      void result.then((status) => {
+        if (status === "rejected") restore();
+      }, restore);
+  };
+
+  const executeCommand = (command: SkillCommandDto, args: string) => {
+    submitDraft(() => {
+      if (onCommand) return onCommand(command, args);
+      const invocation = slashInvocation(command);
+      return onSend(args ? `${invocation} ${args}` : invocation);
+    });
   };
 
   const showMarketplace = !!onDiscoverSkills && file?.skillQuery !== undefined;
@@ -361,10 +388,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
         return;
       }
     }
-    setDraft({ text: "", references: [] });
-    setSelectionStart(0);
-    setPendingFocus(true);
-    onSend(trimmed);
+    submitDraft(() => onSend(trimmed));
   };
 
   // Single primary button (ADR-083): while streaming, non-empty input sends a
@@ -418,6 +442,39 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
         </fieldset>
       ) : null}
       <div className="flex min-w-0 w-full flex-col">
+        {unsent[0] && (
+          <div className="flex min-w-0 items-center gap-2 px-2 text-[12px] text-v2-text-text-muted">
+            <button
+              type="button"
+              className="min-h-6 shrink-0 text-v2-blue-600 hover:underline disabled:opacity-50"
+              disabled={disabled || !!text}
+              onClick={() => {
+                if (!activity.current.interactive || composing.current || !unsent[0]) return;
+                const recovered = unsent[0];
+                updateDraft((state) =>
+                  !state.draft.text && state.unsent[0] === recovered
+                    ? { draft: recovered, unsent: state.unsent.slice(1) }
+                    : state,
+                );
+                insertedCaret.current = recovered.text.length;
+                setSelectionStart(recovered.text.length);
+                setDismissed(true);
+              }}
+            >
+              {t("composer.restoreUnsent")}
+            </button>
+            <span className="truncate">{unsent[0].text}</span>
+            <button
+              type="button"
+              disabled={disabled}
+              className="flex size-6 shrink-0 items-center justify-center rounded hover:bg-v2-grey-100"
+              aria-label={t("composer.discardUnsent")}
+              onClick={() => updateDraft((state) => ({ ...state, unsent: state.unsent.slice(1) }))}
+            >
+              <X size={12} aria-hidden />
+            </button>
+          </div>
+        )}
         {draft.references.length ? (
           <ul className="flex flex-wrap gap-1.5 px-2 pt-1" aria-label={t("composer.references")}>
             {draft.references.map((reference) => (

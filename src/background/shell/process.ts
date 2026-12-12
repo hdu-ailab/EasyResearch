@@ -3,7 +3,7 @@ import { accessSync, constants, createWriteStream, existsSync } from "node:fs";
 import { basename, delimiter, isAbsolute, join, win32 } from "node:path";
 import { captureIncompleteOutput, captureOutput } from "./storage";
 import type { ShellResult } from "./types";
-import { scheduleShellTimeout } from "./timer";
+import { scheduleTimeout } from "../../runtime/long-timeout";
 
 export interface ShellProcessInput {
   command: string;
@@ -139,6 +139,6 @@ export function startShellProcess(input: ShellProcessInput): ShellProcess {
       else stream.end(() => { void complete(); });
     });
   });
-  if (input.timeout > 0) cancelRuntimeTimer = scheduleShellTimeout(input.timeout, () => { void stop("timeout"); });
+  if (input.timeout > 0) cancelRuntimeTimer = scheduleTimeout(input.timeout, () => { void stop("timeout"); });
   return { pid: child.pid, done, stop };
 }

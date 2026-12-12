@@ -1,4 +1,6 @@
-import type { EventChannelFrame } from "../../../web/event-channel-contract";
+import { EVENT_CHANNEL_CAPACITY, type EventChannelFrame } from "../../../web/event-channel-contract";
+
+export { EVENT_CHANNEL_CAPACITY };
 
 export interface EventListener {
   onEvent(event: unknown): void;
@@ -19,6 +21,7 @@ interface Subscription extends EventListener {
 /** One physical SSE, with independently owned logical view subscriptions. */
 export class EventConnection {
   private readonly subscriptions = new Map<string, Subscription>();
+  private readonly waiting = new Map<string, Subscription>();
   private source?: EventSourceLike;
   private channel?: { id: string; bootId: string };
   private epoch = 0;
@@ -39,16 +42,34 @@ export class EventConnection {
   ) {}
 
   subscribe(id: string, path: string, listener: EventListener): () => void {
-    if (this.subscriptions.has(id)) throw new Error("Duplicate event subscription");
+    if (this.subscriptions.has(id) || this.waiting.has(id)) throw new Error("Duplicate event subscription");
     const subscription: Subscription = { ...listener, path, ended: false, failures: 0 };
-    this.subscriptions.set(id, subscription);
-    this.desired += 1;
-    if (!this.source && !this.retry) this.start();
-    this.scheduleSync();
+    if (this.subscriptions.size >= EVENT_CHANNEL_CAPACITY) {
+      // Keep the healthy channel. A released slot, not a reconnect timer, retries admission.
+      this.waiting.set(id, subscription);
+      queueMicrotask(() => {
+        if (this.waiting.get(id) === subscription) subscription.onError();
+      });
+    } else {
+      this.subscriptions.set(id, subscription);
+      this.desired += 1;
+      if (!this.source && !this.retry) this.start();
+      this.scheduleSync();
+    }
     return () => {
+      if (this.waiting.get(id) === subscription) {
+        this.waiting.delete(id);
+        return;
+      }
       if (this.subscriptions.get(id) !== subscription) return;
       this.subscriptions.delete(id);
       clearTimeout(subscription.retry);
+      const next = this.waiting.entries().next();
+      if (!next.done) {
+        const [nextId, pending] = next.value;
+        this.waiting.delete(nextId);
+        this.subscriptions.set(nextId, pending);
+      }
       this.desired += 1;
       if (!this.subscriptions.size) this.stop();
       else this.scheduleSync();
@@ -200,5 +221,6 @@ export class EventConnection {
   close(): void {
     this.stop();
     this.subscriptions.clear();
+    this.waiting.clear();
   }
 }

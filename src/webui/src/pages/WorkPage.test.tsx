@@ -221,6 +221,37 @@ function subagentSummary(
   };
 }
 
+function joinedTimeline(job: SubagentSupervisorEventDto) {
+  return [job.toolCallId, "follow-up"].flatMap((toolCallId, index) => [
+    {
+      kind: "message",
+      entryId: `a${index}`,
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: toolCallId,
+            name: "subagent",
+            arguments: { agent: job.agent, description: `task ${index}` },
+          },
+        ],
+      },
+    },
+    {
+      kind: "message",
+      entryId: `r${index}`,
+      message: {
+        role: "toolResult",
+        toolCallId,
+        toolName: "subagent",
+        content: [],
+        details: { mode: "single", background: true, job, sessionID: job.childSessionId, status: "running" },
+      },
+    },
+  ]);
+}
+
 function normalizeTimelineSnapshot<T>(value: T): T {
   if (!value || typeof value !== "object") return value;
   const snapshot = value as Record<string, unknown>;
@@ -1652,9 +1683,64 @@ describe("WorkPage", () => {
     expect(screen.queryByText("Drop to insert file path")).toBeNull();
   });
 
+  it.each([false, true])("restores the exact rejected draft and editable references (steering: %s)", async (steer) => {
+    stubEvents();
+    const user = userEvent.setup();
+    vi.mocked(api.getSessionCommands).mockResolvedValue([{ name: "arxiv", description: "Lookup", source: "skill" }]);
+    vi.mocked(api.sendPrompt).mockRejectedValueOnce(new api.ApiError(409, { error: "Model unavailable" }));
+    renderFiles(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+    const file = await screen.findByRole("treeitem", { name: /notes.md/ });
+    const input = screen.getByRole("textbox", { name: /message/i }) as HTMLTextAreaElement;
+    if (steer) emitInAct({ type: "agent_start" });
+    await user.type(input, "  First{Shift>}{Enter}{/Shift}line @ar");
+    await user.click(await screen.findByRole("option", { name: /@skill:arxiv/ }));
+    const transfer = dragTransfer();
+    fireEvent.dragStart(file, { dataTransfer: transfer });
+    fireEvent.drop(input, { dataTransfer: transfer });
+    const original = input.value;
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(input).toHaveValue(original));
+    expect(screen.getByRole("button", { name: "Remove reference @skill:arxiv" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Remove reference /p/notes.md" }));
+    expect(input.value).not.toContain("notes.md");
+    await user.keyboard("{Enter}");
+    expect(api.sendPrompt).toHaveBeenLastCalledWith("s1", "@skill:arxiv First\nline");
+  });
+
+  it("recovers a rejected extension command and preserves the original whitespace", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getSessionCommands).mockResolvedValue([{ name: "check", description: "Local", source: "extension" }]);
+    vi.mocked(api.sendPrompt).mockRejectedValueOnce(new api.ApiError(409, { error: "Rejected" }));
+    render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+    await screen.findByText("starting research");
+    const input = screen.getByRole("textbox", { name: /message/i });
+    await user.type(input, "/check  details  {Enter}");
+    await waitFor(() => expect(input).toHaveValue("/check  details  "));
+    expect(api.sendPrompt).toHaveBeenCalledExactlyOnceWith("s1", "/check details");
+  });
+
+  it("keeps newer steering text and makes the rejected draft recoverable without resending", async () => {
+    stubEvents();
+    const user = userEvent.setup();
+    const pending = Promise.withResolvers<undefined>();
+    vi.mocked(api.sendPrompt).mockReturnValueOnce(pending.promise);
+    render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+    await screen.findByText("starting research");
+    emitInAct({ type: "agent_start" });
+    const input = screen.getByRole("textbox", { name: /message/i });
+    await user.type(input, "First steer{Enter}Next draft");
+    await act(async () => pending.reject(new Error("Rejected")));
+    expect(input).toHaveValue("Next draft");
+    const restore = await screen.findByRole("button", { name: /restore unsent draft/i });
+    await user.clear(input);
+    await user.click(restore);
+    expect(input).toHaveValue("First steer");
+    expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects a drop if prompt acceptance disables the composer during the drag", async () => {
     const user = userEvent.setup();
-    const pending = deferred<void>();
+    const pending = deferred<undefined>();
     vi.mocked(api.sendPrompt).mockReturnValue(pending.promise);
     renderFiles(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
     const file = await screen.findByRole("treeitem", { name: /notes.md/ });
@@ -1669,7 +1755,7 @@ describe("WorkPage", () => {
     expect(screen.queryByText("Drop to insert file path")).toBeNull();
     fireEvent.drop(input, { dataTransfer });
     expect(input).toHaveValue("");
-    await act(async () => pending.resolve());
+    await act(async () => pending.resolve(undefined));
   });
 
   it.each(["malformed", "foreign-root", "outside-root"])("rejects a %s internal path payload", async (mode) => {
@@ -3417,6 +3503,7 @@ describe("WorkPage", () => {
           subagents: [
             subagentSummary("nested-shared", "grandchild-search", "search", {
               ownerSessionId: "child-writing",
+              launchId: "launch-nested",
               agentId: "search_nested",
               status: "working",
               latestMessage: "nested working",
@@ -3619,6 +3706,7 @@ describe("WorkPage", () => {
         subagents: [
           subagentSummary("nested-search", "grandchild-search", "search", {
             ownerSessionId: "child-writing",
+            launchId: "launch-nested",
             agentId: "search_0",
             status: "working",
             latestMessage: "stale persisted progress",
@@ -3773,6 +3861,271 @@ describe("WorkPage", () => {
       expect(screen.getByRole("textbox", { name: "Message" })).toBeDisabled();
     },
   );
+
+  it.each([
+    { first: 1, historyThrough: 2, anchor: "call" },
+    { first: 2, historyThrough: 2, anchor: "call" },
+    { first: 2, historyThrough: 2, anchor: "result" },
+    { first: 2, historyThrough: 2, anchor: "execution-only" },
+    { first: 2, historyThrough: 1, anchor: "call" },
+  ])(
+    "keeps each reused child read result once when opening details ($first/$historyThrough/$anchor)",
+    async ({ first, historyThrough, anchor }) => {
+      const user = userEvent.setup();
+      const job = supervisorEvent({ toolCallId: "parent" });
+      const turns = [1, 2].map((n) => {
+        const args = { path: `file${n}.csv` };
+        const call = {
+          role: "assistant",
+          timestamp: n,
+          content: [{ type: "toolCall", id: "read-id", name: "read", arguments: args }],
+        };
+        const result = {
+          role: "toolResult",
+          toolCallId: "read-id",
+          toolName: "read",
+          isError: false,
+          content: [{ type: "text", text: `result ${n}` }],
+        };
+        return { n, args, call, result };
+      });
+      vi.mocked(api.getChildSnapshot).mockResolvedValue({
+        session: { id: job.childSessionId, cwd: "/p", sessionName: "easyresearch:search" },
+        subagents: [],
+        timeline: [
+          { kind: "message", entryId: "input", message: { role: "user", content: "history loaded" } },
+          ...turns.slice(0, historyThrough).flatMap(({ n, call, result }) => [
+            { kind: "message", entryId: `a${n}`, message: call },
+            { kind: "message", entryId: `r${n}`, message: result },
+          ]),
+        ],
+      } as never);
+      render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+      await screen.findByText("starting research");
+      emitInAct({
+        type: "tool_execution_start",
+        toolCallId: job.toolCallId,
+        toolName: "subagent",
+        args: { agent: "search" },
+      });
+      const child = (event: unknown) => emitSupervisorChildEvent({ ...job, event: event as never });
+      for (const { n, args, call, result } of turns.slice(first - 1)) {
+        if (anchor !== "execution-only") {
+          child({ type: "message_start", message: { ...call, content: [] } });
+          child({ type: "message_end", message: call });
+        }
+        if (anchor === "call")
+          child({ type: "entry_appended", entry: { type: "message", id: `a${n}`, message: call } });
+        child({ type: "tool_execution_start", toolCallId: "read-id", toolName: "read", args });
+        child({ type: "tool_execution_end", toolCallId: "read-id", toolName: "read", isError: false, result });
+        child({ type: "message_end", message: result });
+        if (anchor === "result")
+          child({ type: "entry_appended", entry: { type: "message", id: `r${n}`, message: result } });
+      }
+      emitSupervisor({ ...job, status: "complete" });
+      await user.click(await screen.findByRole("button", { name: "View details" }));
+      await screen.findByText("history loaded");
+      const conversation = within(screen.getByLabelText("Conversation"));
+      const reads = conversation.getAllByRole("button", { name: /read file/ });
+      expect(reads.map((button) => button.textContent)).toEqual([
+        expect.stringContaining("file1.csv"),
+        expect.stringContaining("file2.csv"),
+      ]);
+      for (const [index, read] of reads.entries()) {
+        await user.click(read);
+        expect(within(read.closest("li")!).getByText(`result ${index + 1}`)).toBeVisible();
+      }
+    },
+  );
+
+  it.each(["ready", "running", "newer run"])(
+    "checks history admission after one terminal report for two calls sharing a child launch (%s)",
+    async (outcome) => {
+      const user = userEvent.setup();
+      vi.mocked(api.getSessionTree).mockResolvedValue({
+        tree: [{ id: "u1", parentId: null, role: "user", kind: "user", text: "Earlier input" }],
+        leafId: "u1",
+        filterMode: "default",
+        skipBranchSummaryPrompt: true,
+      });
+      render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+      await screen.findByText("starting research");
+      const job = supervisorEvent({ toolCallId: "joined", agentId: "search_0" });
+      for (const description of ["initial", "follow-up"]) {
+        emitInAct({ type: "agent_start" });
+        emitInAct({
+          type: "tool_execution_start",
+          toolCallId: "joined",
+          toolName: "subagent",
+          args: { agent: "search", description },
+        });
+        emitInAct({
+          type: "tool_execution_end",
+          toolCallId: "joined",
+          toolName: "subagent",
+          result: {
+            details: { mode: "single", background: true, job, sessionID: job.childSessionId, status: "running" },
+          },
+          isError: false,
+        });
+        emitInAct({ type: "agent_settled" });
+      }
+      expect(screen.getAllByRole("button", { name: "Agent search_0" })).toHaveLength(1);
+      emitSupervisor({ ...job, status: "complete", latestMessage: "final" });
+      expect(screen.queryByRole("button", { name: "Agent search_0" })).toBeNull();
+      const confirmation = deferred<Awaited<ReturnType<typeof api.getSnapshot>>>();
+      vi.mocked(api.getSnapshot).mockReturnValueOnce(confirmation.promise);
+      await user.type(screen.getByRole("textbox", { name: /message/i }), "/history{Enter}");
+      const history = await screen.findByRole("dialog", { name: /^history$/i });
+      const item = await within(history).findByRole("treeitem");
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      if (outcome === "newer run") {
+        emitInAct({ type: "agent_start" });
+        emitInAct({ type: "agent_settled" });
+      }
+      await act(async () =>
+        confirmation.resolve({
+          ...snapshotValue,
+          session: { ...snapshotValue.session, status: outcome === "running" ? "running" : "ready" },
+        } as never),
+      );
+      if (outcome === "ready") expect(item).not.toHaveAttribute("aria-disabled", "true");
+      else expect(item).toHaveAttribute("aria-disabled", "true");
+    },
+  );
+
+  it("opens the joined card in the single running tab and retains it across settlement", async () => {
+    const user = userEvent.setup();
+    const job = supervisorEvent({ toolCallId: "parent", agentId: "search_0" });
+    vi.mocked(api.getSnapshot).mockResolvedValue({
+      ...snapshotValue,
+      subagents: [job],
+      timeline: joinedTimeline(job),
+    } as never);
+    const history = deferred<Awaited<ReturnType<typeof api.getChildSnapshot>>>();
+    vi.mocked(api.getChildSnapshot).mockReturnValue(history.promise);
+    render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+    await user.click((await screen.findAllByRole("button", { name: "View details" }))[1]!);
+    const tab = screen.getByRole("button", { name: "Agent search_0" });
+    expect(tab).toHaveAttribute("aria-pressed", "true");
+    await act(async () =>
+      history.resolve({
+        session: { id: job.childSessionId, cwd: "/p", sessionName: "easyresearch:search" },
+        subagents: [],
+        timeline: [
+          { kind: "message", entryId: "input", message: { role: "user", content: "joined child", timestamp: 1 } },
+        ],
+      }),
+    );
+    expect(await screen.findByText("joined child")).toBeVisible();
+    emitSupervisor({ ...job, status: "complete" });
+    expect(screen.getByRole("button", { name: "Agent search_0" })).toBe(tab);
+    expect(screen.getByRole("button", { name: /Close agent tab:/ })).toBeVisible();
+  });
+
+  it("reconciles a reused pending tab with a reconnect acknowledgement before the live tool result", async () => {
+    const user = userEvent.setup();
+    render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+    await screen.findByText("starting research");
+    const first = supervisorEvent({ toolCallId: "same", agentId: "search_1", childSessionId: "first" });
+    const second = supervisorEvent({ ...first, launchId: "launch-two", agentId: "search_2", childSessionId: "second" });
+    const messages = [];
+    for (const job of [first, second]) {
+      const call = {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "same", name: "subagent", arguments: { agent: "search" } }],
+      };
+      const result = {
+        role: "toolResult",
+        toolName: "subagent",
+        toolCallId: "same",
+        content: [],
+        details: { mode: "single", background: true, job },
+      };
+      emitInAct({ type: "message_end", message: call });
+      emitInAct({ type: "entry_appended", entry: { type: "message", id: job.childSessionId, message: call } });
+      emitInAct({ type: "tool_execution_start", toolCallId: "same", toolName: "subagent", args: { agent: "search" } });
+      if (job === first) {
+        emitInAct({ type: "message_end", message: result });
+        emitSupervisor({ ...job, status: "complete" });
+      }
+      messages.push({ id: job.childSessionId, ...call }, result);
+    }
+    await user.click(screen.getByRole("button", { name: "Agent Search" }));
+    emitInAct({
+      type: "snapshot",
+      session: snapshotValue.session,
+      subagents: [{ ...first, status: "complete" }, second],
+      messages,
+    });
+    expect(await screen.findByRole("button", { name: "Agent search_2" })).toHaveAttribute("aria-pressed", "true");
+    emitSupervisor({ ...second, status: "complete" });
+    expect(screen.queryByRole("button", { name: "Agent Search" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Close agent tab: search_2/ })).toBeVisible();
+  });
+
+  it("applies a nested terminal report to both joined rows when the owner history was still loading", async () => {
+    const user = userEvent.setup();
+    const parent = subagentSummary("parent", "owner", "writing", { status: "working" });
+    const job = supervisorEvent({ ownerSessionId: "owner", toolCallId: "first", agentId: "search_nested" });
+    vi.mocked(api.getSnapshot).mockResolvedValue({ ...snapshotValue, subagents: [parent, job] } as never);
+    const history = deferred<Awaited<ReturnType<typeof api.getChildSnapshot>>>();
+    vi.mocked(api.getChildSnapshot).mockReturnValue(history.promise);
+    render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+    await user.click(await screen.findByRole("button", { name: "Agent writing_parent" }));
+    expect(await screen.findByRole("button", { name: "Agent search_nested" })).toBeVisible();
+    emitSupervisor({ ...job, status: "complete", latestMessage: "joined terminal" });
+    await act(async () =>
+      history.resolve({
+        session: { id: "owner", cwd: "/p", sessionName: "easyresearch:writing" },
+        subagents: [job],
+        timeline: joinedTimeline(job),
+      } as never),
+    );
+    const chat = within(screen.getByLabelText("Conversation"));
+    expect(await chat.findByText(/task 0/)).toBeVisible();
+    expect(chat.getByText(/task 1/)).toBeVisible();
+    expect(chat.getAllByText("Completed")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Agent search_nested" })).toBeNull();
+  });
+
+  it("opens each child by its own invocation when separate turns reuse a subagent call ID", async () => {
+    const user = userEvent.setup();
+    const children = ["first", "second"].map((name) =>
+      subagentSummary("same", `child-${name}`, "search", { launchId: `launch-${name}`, agentId: `search_${name}` }),
+    );
+    vi.mocked(api.getSnapshot).mockResolvedValue({
+      session: { id: "s1", cwd: "/p", isStreaming: false, status: "ready" },
+      subagents: children,
+      messages: children.flatMap((job) => [
+        {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "same", name: "subagent", arguments: { agent: "search" } }],
+        },
+        {
+          role: "toolResult",
+          toolCallId: "same",
+          toolName: "subagent",
+          content: [],
+          details: { mode: "single", background: true, job: { ...job, status: "working" } },
+        },
+      ]),
+    } as never);
+    vi.mocked(api.getChildSnapshot).mockImplementation(async (_parent, child) => ({
+      session: { id: child, cwd: "/p", sessionName: "easyresearch:search" },
+      subagents: [],
+      timeline: [
+        { kind: "message", entryId: child, message: { role: "user", content: `Task for ${child}`, timestamp: 1 } },
+      ],
+    }));
+    render(<WorkPage id="s1" cwd="/p" onBack={() => {}} onOpenSettings={() => {}} />);
+    for (const [index, child] of children.entries()) {
+      await user.click((await screen.findAllByRole("button", { name: "View details" }))[index]!);
+      expect(await screen.findByText(`Task for ${child.childSessionId}`)).toBeVisible();
+      await user.click(screen.getByRole("button", { name: /agent research assistant/i }));
+    }
+    expect(screen.getAllByRole("button", { name: /Close agent tab:/ })).toHaveLength(2);
+  });
 
   it("shows unique same-role Agent ids and keeps a child 404 inline without losing the parent transcript", async () => {
     const user = userEvent.setup();
