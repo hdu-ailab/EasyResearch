@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { connect as connectTcp, type AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createContextManagementSmoke, runContextManagementSmoke } from "../../scripts/smoke-context-management";
 import {
   FIRST_RUN_CEILING_MS,
   assertSmokeModelCatalog,
@@ -74,6 +75,42 @@ function tempDir(): string {
   tempDirs.push(dir);
   return dir;
 }
+
+it("waits for context settlement after streaming stops and still surfaces a stale item read", async () => {
+  const root = tempDir();
+  const file = join(root, "history.jsonl");
+  writeFileSync(file, "fixture\n");
+  const fixture = createContextManagementSmoke("late-settle");
+  const revisions: string[] = [];
+  let settling = true;
+  vi.stubGlobal("fetch", async (input: string) => {
+    const url = new URL(input);
+    switch (url.pathname) {
+      case "/api/sessions": return Response.json({ id: "root" });
+      case "/api/sessions/root/commands": return Response.json({ commands: [{ name: "context" }, { name: "settings" }] });
+      case "/api/sessions/root/messages":
+        fixture.requests.push({}, {});
+        return Response.json({ ok: true });
+      case "/api/sessions/root/snapshot":
+        return Response.json({ session: { sessionFile: file, status: "ready" }, compactionState: "idle" });
+      case "/api/sessions/root/context": {
+        const busy = settling;
+        settling = false;
+        return Response.json({ busy, revision: busy ? "before-claim" : "settled", items: [{ type: "system", id: "s" }] });
+      }
+      case "/api/sessions/root/context/item":
+        revisions.push(url.searchParams.get("revision")!);
+        return Response.json({ code: "CONTEXT_STALE" }, { status: 409 });
+      case "/api/sessions/root/stop": return Response.json({ ok: true });
+      default: throw new Error(`Unexpected request: ${url.pathname}`);
+    }
+  });
+  try {
+    await expect(runContextManagementSmoke({ base: "http://localhost", root, deadline: Date.now() + 3000, fixture }))
+      .rejects.toThrow("CONTEXT_STALE");
+    expect(revisions).toEqual(["settled"]);
+  } finally { vi.unstubAllGlobals(); }
+});
 
 it("creates fresh physical smoke roots through a real temporary-directory alias before deriving session paths", () => {
   const parent = tempDir();

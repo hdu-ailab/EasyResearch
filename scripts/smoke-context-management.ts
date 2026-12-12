@@ -66,7 +66,12 @@ export async function runContextManagementSmoke(options: {
     for (;;) {
       assert(Date.now() < deadline, "Context fixture did not settle");
       const snapshot = await json<SessionSnapshotDto>(`${path}/snapshot`);
-      if (fixture.requests.length >= minimumRequests && snapshot.session.status === "ready" && snapshot.compactionState === "idle") return snapshot;
+      if (fixture.requests.length >= minimumRequests && snapshot.session.status === "ready" && snapshot.compactionState === "idle") {
+        // Pi stops streaming before its settlement hooks finish. The execution
+        // claim can still advance the leaf used by context revision checks.
+        const current = await context();
+        if (current.busy === false) return { history: snapshot, context: current };
+      }
       await new Promise(resolve => setTimeout(resolve, 30));
     }
   };
@@ -81,11 +86,10 @@ export async function runContextManagementSmoke(options: {
     assert(commands.commands.some(command => command.name === "context"));
     assert(commands.commands.some(command => command.name === "settings"));
     await json(`${path}/messages`, { message: fixture.marker });
-    const initialHistory = await idle(2);
+    const { history: initialHistory, context: initial } = await idle(2);
     const file = initialHistory.session.sessionFile;
     assert(file);
     const original = readFileSync(file);
-    const initial = await context();
     await verifySystem(initial);
     assert(initial.items.some(item => item.type === "system"));
     assert.equal(initial.segments.find(segment => segment.type === "assistant")?.preview, `${fixture.marker}:answer`, "Overview must preview the last assistant reply, not its first tool-calling message");
@@ -150,11 +154,10 @@ export async function runContextManagementSmoke(options: {
     fixture.release();
     await idle(count + 1);
     await json(`${path}/compact`, { customInstructions: `${fixture.marker}:compact` });
-    await idle(count + 2);
+    const { context: compacted } = await idle(count + 2);
     const summaryRequest = JSON.stringify(fixture.requests.at(-1)!.messages);
     assert(summaryRequest.includes("已折叠的工具输出"), "Native compaction did not consume edited context");
     assert(!summaryRequest.includes(fixture.foldMarker) && !summaryRequest.includes(fixture.deleteMarker));
-    const compacted = await context();
     await verifySystem(compacted);
     assert(compacted.items.some(item => item.type === "summary" && item.preview.includes(`${fixture.marker}:summary`)));
     assert(!JSON.stringify(compacted).includes(fixture.foldMarker) && !JSON.stringify(compacted).includes(fixture.deleteMarker));
