@@ -5,6 +5,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   net,
   shell,
   Tray,
@@ -435,11 +436,21 @@ async function createMainWindow(handle: DesktopSidecarHandle, hash: string): Pro
   await window.loadURL(`${handle.ready.origin}/${hash}`);
 }
 
-function createTray(): void {
-  const icon = nativeImage.createFromPath(join(process.resourcesPath, "icons", "tray.png"));
+function trayImage() {
+  const file = nativeTheme.shouldUseDarkColors ? "tray-dark.png" : "tray.png";
+  const icon = nativeImage.createFromPath(join(process.resourcesPath, "icons", file));
   if (icon.isEmpty()) throw new Error("EasyResearch tray icon could not be decoded.");
-  if (process.platform === "darwin") icon.setTemplateImage(true);
-  tray = new Tray(icon);
+  return icon;
+}
+
+function updateTrayImage(): void {
+  tray?.setImage(trayImage());
+}
+
+function createTray(): void {
+  // Template tinting would flatten the approved belly and solid eye into the body.
+  tray = new Tray(trayImage());
+  nativeTheme.on("updated", updateTrayImage);
   tray.setToolTip("EasyResearch");
   tray.setContextMenu(Menu.buildFromTemplate(createTrayMenuTemplate({
     open: restoreMainWindow,
@@ -731,6 +742,7 @@ function terminalExit(): Promise<void> {
 
 function finishHostExit(): void {
   if (smokeTimer) clearInterval(smokeTimer);
+  nativeTheme.removeListener("updated", updateTrayImage);
   tray?.destroy(); tray = undefined;
   mainWindow?.destroy();
   allowQuit = true;

@@ -184,6 +184,7 @@ it.each([
       getApplicationMenu: () => null,
     },
     nativeImage: { createFromPath: () => ({ isEmpty: () => false }) },
+    nativeTheme: Object.assign(new EventEmitter(), { shouldUseDarkColors: false }),
     net: { fetch: vi.fn() },
     dialog: { showMessageBox: async () => ({ response: 1 }), showErrorBox() {} },
     shell: { openExternal: async () => {}, showItemInFolder() {} },

@@ -336,7 +336,7 @@ describe("electron-builder configuration", () => {
       const resources = config.extraResources as Array<{ from: string; to: string; filter?: string[] }>;
       const artwork = resources.find(resource => resource.to === "icons");
       expect(artwork).toBeDefined();
-      expect(artwork?.filter).toEqual(expect.arrayContaining(["icon.png", "tray.png", "tray@2x.png"]));
+      expect(artwork?.filter).toEqual(expect.arrayContaining(["icon.png", "tray.png", "tray@2x.png", "tray-dark.png", "tray-dark@2x.png"]));
       const icon = target === "windows-x64" ? config.win?.icon : target === "darwin-arm64" ? config.mac?.icon : config.linux?.icon;
       expect(icon).toBe(join(artwork!.from, target === "windows-x64" ? "icon.ico" : target === "darwin-arm64" ? "icon.icns" : "icon.png"));
     },

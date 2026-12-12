@@ -4100,6 +4100,18 @@ describe("web routes", () => {
     expect(await worker.text()).toBe("self.streamSink");
   });
 
+  it("serves nested PNG artwork as an image without changing its binary bytes", async () => {
+    setupStaticAssets();
+    mkdirSync(join(webuiDist, "brand"));
+    const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
+    writeFileSync(join(webuiDist, "brand", "logo.png"), image);
+    setup();
+    const response = await handler(new Request("http://localhost/brand/logo.png"));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(image);
+  });
+
   it("lists the agent roster for the exact cwd with missing-skill diagnostics", async () => {
     const listAgents = vi.fn(async () => [
       { name: "research-assistant", description: "Runs the pipeline", enabled: true, builtin: true, source: "bundled" as const, filePath: "research-assistant.md", thinking: "high" as const, tools: ["subagent"], effectiveTools: ["subagent"], skills: ["research-project-workflow", "missing-skill"], effectiveSkills: ["research-project-workflow"], missingSkills: ["missing-skill"] },

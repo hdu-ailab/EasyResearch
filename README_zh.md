@@ -1,5 +1,10 @@
 # EasyResearch
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./src/webui/public/brand/easyresearch-logo-dark.svg">
+  <img src="./src/webui/public/brand/easyresearch-logo.svg" alt="EasyResearch" width="128" height="128">
+</picture>
+
 [![npm](https://img.shields.io/npm/v/easyresearch)](https://www.npmjs.com/package/easyresearch)
 [![Release](https://github.com/hdu-ailab/EasyResearch/actions/workflows/release.yml/badge.svg)](https://github.com/hdu-ailab/EasyResearch/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)

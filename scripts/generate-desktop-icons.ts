@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-/** Regenerate checked-in packaging artwork from the shared dolphin favicon.
+/** Regenerate the favicon and packaging artwork from the approved brand SVGs.
  * Development only: COMPARE_CHROMIUM_PATH=/path/to/chrome bun scripts/generate-desktop-icons.ts
  * Release builds consume the generated resources and do not need a browser.
  */
@@ -10,7 +10,9 @@ import { chromium } from "@playwright/test";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const output = join(root, "src", "desktop", "assets");
-const svg = readFileSync(join(root, "src", "webui", "public", "favicon.svg"), "utf8");
+const publicDir = join(root, "src", "webui", "public");
+const svg = readFileSync(join(publicDir, "brand", "easyresearch-logo.svg"), "utf8");
+const darkSvg = readFileSync(join(publicDir, "brand", "easyresearch-logo-dark.svg"), "utf8");
 const browser = await chromium.launch({
   ...(process.env.COMPARE_CHROMIUM_PATH
     ? { executablePath: process.env.COMPARE_CHROMIUM_PATH }
@@ -18,7 +20,25 @@ const browser = await chromium.launch({
   headless: true,
 });
 try {
-  const page = await browser.newPage({ viewport: { width: 1024, height: 1024 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: 1024, height: 1024 }, deviceScaleFactor: 1, colorScheme: "light" });
+  // Derive the browser-chrome palette from corresponding approved fills. External
+  // SVG documents isolate their clipPath IDs; no inline duplicate enters the app.
+  const darkStyle = await page.evaluate(({ light, dark }) => {
+    const parse = (source: string) => new DOMParser().parseFromString(source, "image/svg+xml");
+    const lightDoc = parse(light), darkDoc = parse(dark);
+    const lightParts = [...lightDoc.querySelectorAll("[fill]")];
+    const darkParts = [...darkDoc.querySelectorAll("[fill]")];
+    if (!lightParts.length || lightParts.length !== darkParts.length) throw new Error("Brand palettes do not match.");
+    const colors = new Map<string, string>();
+    lightParts.forEach((part, index) => {
+      const from = part.getAttribute("fill")!, to = darkParts[index]!.getAttribute("fill")!;
+      if (!/^#[0-9a-f]{6}$/i.test(from) || !/^#[0-9a-f]{6}$/i.test(to) ||
+          colors.has(from) && colors.get(from) !== to) throw new Error("Brand palette is not a solid-color mapping.");
+      colors.set(from, to);
+    });
+    return `<style>@media (prefers-color-scheme: dark) {${[...colors].map(([from, to]) => `[fill="${from}"] { fill: ${to}; }`).join("")}}</style>`;
+  }, { light: svg, dark: darkSvg });
+  writeFileSync(join(publicDir, "favicon.svg"), svg.replace("</svg>", `  ${darkStyle}\n</svg>`));
   await page.setContent(
     `<style>html,body{margin:0;background:transparent}svg{display:block;width:100vw;height:100vh}</style>${svg}`,
   );
@@ -31,6 +51,13 @@ try {
   writeFileSync(join(output, "icon.png"), images.get(1024)!);
   writeFileSync(join(output, "tray.png"), images.get(16)!);
   writeFileSync(join(output, "tray@2x.png"), images.get(32)!);
+  await page.setContent(
+    `<style>html,body{margin:0;background:transparent}svg{display:block;width:100vw;height:100vh}</style>${darkSvg}`,
+  );
+  for (const size of [16, 32]) {
+    await page.setViewportSize({ width: size, height: size });
+    writeFileSync(join(output, size === 16 ? "tray-dark.png" : "tray-dark@2x.png"), await page.screenshot({ omitBackground: true }));
+  }
 
   const sizes = [16, 24, 32, 48, 64, 128, 256];
   const header = Buffer.alloc(6 + sizes.length * 16);
@@ -71,7 +98,7 @@ try {
   icns.write("icns");
   icns.writeUInt32BE(8 + chunks.reduce((size, chunk) => size + chunk.length, 0), 4);
   writeFileSync(join(output, "icon.icns"), Buffer.concat([icns, ...chunks]));
-  console.log(`Desktop dolphin artwork generated in ${output}`);
+  console.log(`Approved brand favicon and Desktop artwork generated in ${output}`);
 } finally {
   await browser.close();
 }

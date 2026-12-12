@@ -63,20 +63,34 @@ export async function prepareSessionDeletion(
   const { store, removeFile = unlinkSync } = options;
   const listed = await store.listAll();
   const sessionsDir = resolve(options.sessionsDir);
-  const physicalStore = realpathSync(sessionsDir);
   const conflict = (message: string): never => { throw new SessionHistoryConflictError(message); };
   const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
   const parentPaths = new Map<string, string>();
   const inspectedFiles = new Map<string, string>();
 
-  const inspect = (session: { id?: string; cwd?: string; path: string }, allowMissing: boolean) => {
-    const within = relative(sessionsDir, session.path);
+  const historyPath = (path: string) => {
+    const within = relative(sessionsDir, path);
     if (
-      !isAbsolute(session.path) || resolve(session.path) !== session.path
+      !isAbsolute(path) || resolve(path) !== path
       || !within || isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`)
-      || extname(session.path) !== ".jsonl"
-      || realpathSync(sessionsDir) !== physicalStore
+      || extname(path) !== ".jsonl"
     ) conflict("Session history is outside the physical session store.");
+    return within;
+  };
+  const missingPlan = (ids: string[]): SessionDeletionPlan => ({
+    cwds: targets.map((target) => target.cwd), identities: ids.toSorted(), execute: () => ids,
+  });
+
+  // Pi can defer even the sessions directory until the first persisted message.
+  if (!lstatSync(sessionsDir, { throwIfNoEntry: false })) {
+    if (listed.length || options.allowMissingRoot !== true) conflict("Session history store is missing.");
+    for (const target of targets) historyPath(target.path);
+    return missingPlan(targets.map((target) => target.id));
+  }
+  const physicalStore = realpathSync(sessionsDir);
+  const inspect = (session: { id?: string; cwd?: string; path: string }, allowMissing: boolean) => {
+    const within = historyPath(session.path);
+    if (realpathSync(sessionsDir) !== physicalStore) conflict("Session history store changed.");
 
     // Check every component, including ancestors of an already-missing file.
     const parts = within.split(sep);
@@ -138,7 +152,7 @@ export async function prepareSessionDeletion(
     if (matches.length !== 1) conflict("Root session is missing from the native listing.");
     roots.set(target.id, root);
   }
-  if (roots.size === 0) return { cwds: targets.map((target) => target.cwd), identities: absent.toSorted(), execute: () => absent };
+  if (roots.size === 0) return missingPlan(absent);
 
   const readers = new Map(roots);
   for (const session of listed) {

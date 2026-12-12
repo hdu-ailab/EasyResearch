@@ -86,6 +86,7 @@ it.each([200, 503])("uses the shell-resolved root for desktop custody and child 
     app, BrowserWindow: Window, Tray, ipcMain: Object.assign(new EventEmitter(), { handle: vi.fn() }),
     Menu: { buildFromTemplate: (items: unknown) => items },
     nativeImage: { createFromPath: () => ({ isEmpty: () => false, setTemplateImage() {} }) },
+    nativeTheme: Object.assign(new EventEmitter(), { shouldUseDarkColors: false }),
     net: { fetch: vi.fn() },
     dialog: { showMessageBox: async () => ({ response: 1 }), showErrorBox() {} },
     shell: { openExternal: async () => {}, showItemInFolder() {} },

@@ -2,15 +2,17 @@
 
 EasyResearch Desktop runs the same EasyResearch backend and Web interface as the npm CLI. It embeds the matching native EasyResearch executable, so Node and Bun are not required at runtime.
 
-## 0.1.29 highlights
+## 0.1.30 highlights
 
-- **Working** now stays visible while an Agent continues after an intermediate reply, generates tool arguments or runs a tool. Live reasoning, retry and compaction retain their own feedback; stopping or finishing clears the working status.
-- Diagram loading now shows **Rendering diagram** with the same text animation instead of a bare ellipsis. Reduced-motion and high-contrast modes keep the text static.
+- The OpenAI and Codex model catalogs now include **GPT-6.3 Astra**. Availability depends on your account.
+- Google AI Ultra subscribers can select **Google AI Ultra plan** in Providers to sign in with Google and use Gemini.
+- The new dolphin icon appears in browser tabs, desktop apps and installers. The browser and tray icons adapt to light and dark themes.
 
-## 0.1.29 更新
+## 0.1.30 更新
 
-- 智能体输出中间回复、生成工具参数或执行工具时，**工作中**提示会持续显示，不再过早消失。实时思考、重试和上下文压缩显示各自状态，停止或完成后清除工作提示。
-- 图表加载时改为带文字动画的**正在渲染图表**，移除剩余的省略号占位。减少动态效果和高对比度模式下保持静态文字。
+- OpenAI 和 Codex 的模型列表新增 **GPT-6.3 Astra**，实际可用性取决于账号权限。
+- Google AI Ultra 订阅用户可在提供商列表选择 **Google AI Ultra plan**，通过 Google 账号登录使用 Gemini。
+- 浏览器标签页、桌面应用和安装包换用新版海豚图标，标签页和托盘图标可随浅色、深色主题切换。
 
 ## Downloads
 
@@ -22,7 +24,7 @@ EasyResearch Desktop runs the same EasyResearch backend and Web interface as the
 For Linux ARM64, replace the version below with the downloaded release:
 
 ```bash
-version=0.1.29
+version=0.1.30
 chmod +x "EasyResearch-${version}-linux-arm64.AppImage"
 "./EasyResearch-${version}-linux-arm64.AppImage"
 ```
@@ -30,7 +32,7 @@ chmod +x "EasyResearch-${version}-linux-arm64.AppImage"
 Or install the Debian/Ubuntu package and open EasyResearch from the applications menu:
 
 ```bash
-version=0.1.29
+version=0.1.30
 sudo apt install "./EasyResearch-${version}-linux-arm64.deb"
 ```
 

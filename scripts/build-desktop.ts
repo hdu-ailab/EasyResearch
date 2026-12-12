@@ -39,7 +39,7 @@ export const DESKTOP_ICON_DIR = join(ROOT, "src", "desktop", "assets");
 export const DESKTOP_ICON_RESOURCE = {
   from: DESKTOP_ICON_DIR,
   to: "icons",
-  filter: ["icon.png", "tray.png", "tray@2x.png"],
+  filter: ["icon.png", "tray.png", "tray@2x.png", "tray-dark.png", "tray-dark@2x.png"],
 };
 
 export type DesktopTargetName = "windows-x64" | "darwin-arm64" | "linux-arm64";

@@ -691,9 +691,23 @@ describe("deleteSessionHistory", () => {
 
   it("permits a missing lazy root only under explicit owned-session authority", async () => {
     const root = history(false);
+    const hadStore = existsSync(sessionsDir);
     await expect(deleteSessionHistory(root, { sessionsDir, store })).rejects.toBeInstanceOf(SessionHistoryConflictError);
     expect(await deleteSessionHistory(root, { sessionsDir, store, allowMissingRoot: true })).toEqual([root.id]);
     expect(existsSync(root.path)).toBe(false);
+    expect(existsSync(sessionsDir)).toBe(hadStore);
+  });
+
+  it("rejects an escaped lazy path or stale inventory when the entire store is absent", async () => {
+    const root = history();
+    const listed = await store.listAll();
+    rmSync(sessionsDir, { recursive: true });
+    const options = { sessionsDir, store, allowMissingRoot: true };
+    await expect(deleteSessionHistory({ ...root, path: join(cwd, "outside.jsonl") }, options))
+      .rejects.toBeInstanceOf(SessionHistoryConflictError);
+    await expect(deleteSessionHistory(root, { ...options, store: { ...store, listAll: async () => listed } }))
+      .rejects.toBeInstanceOf(SessionHistoryConflictError);
+    expect(existsSync(sessionsDir)).toBe(false);
   });
 
   it.each(["duplicate UUID", "conflicting alias", "cycle", "unknown owner"])("refuses %s before any removal", async (invalid) => {

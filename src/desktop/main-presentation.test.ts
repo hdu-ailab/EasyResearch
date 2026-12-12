@@ -29,7 +29,7 @@ afterEach(async () => {
   vi.resetModules();
 });
 
-async function createHost(recovery = false) {
+async function createHost(recovery = false, platform: NodeJS.Platform = "linux", dark = false) {
   const root = mkdtempSync(join(tmpdir(), "desktop-presentation-"));
   const handlers = new Map<string, (event: unknown) => unknown>();
   const ipc = Object.assign(new EventEmitter(), { handle: vi.fn((channel: string, handler) => { handlers.set(channel, handler); }) });
@@ -98,7 +98,12 @@ async function createHost(recovery = false) {
     }
   }
   let menu: Array<{ label?: string; click?: () => void }> = [];
+  const nativeTheme = Object.assign(new EventEmitter(), { shouldUseDarkColors: dark });
+  type Image = { path: string; template: boolean; isEmpty(): boolean; setTemplateImage(value: boolean): void };
+  let trayIcon: Image | undefined;
   class Tray extends EventEmitter {
+    constructor(image: Image) { super(); trayIcon = image; }
+    setImage(image: Image) { trayIcon = image; }
     setToolTip() {}
     setContextMenu(items: typeof menu) { menu = items; }
     destroy() {}
@@ -120,13 +125,17 @@ async function createHost(recovery = false) {
     crash(): void;
   }> = [];
   vi.stubGlobal("process", {
-    ...process, platform: "linux", resourcesPath: join(root, "resources"),
+    ...process, platform, resourcesPath: join(root, "resources"),
     env: { HOME: root, EASYRESEARCH_CODING_AGENT_DIR: join(root, "agent") },
   });
   vi.doMock("electron", () => ({
     app, BrowserWindow: Window, Tray, ipcMain: ipc,
     Menu: { buildFromTemplate: (items: unknown) => items, setApplicationMenu() {} },
-    nativeImage: { createFromPath: () => ({ isEmpty: () => false }) },
+    nativeTheme,
+    nativeImage: { createFromPath: (path: string): Image => ({
+      path, template: false, isEmpty: () => false,
+      setTemplateImage(value) { this.template = value; },
+    }) },
     net: { fetch: vi.fn() },
     dialog: { showMessageBox: message, showErrorBox: errorBox },
     shell: { openExternal: vi.fn(async () => {}), showItemInFolder: vi.fn() },
@@ -193,7 +202,8 @@ async function createHost(recovery = false) {
   vi.resetModules();
   await import("./main");
   const host = {
-    root, app, ipc, windows, launches, action, state, message, errorBox,
+    root, app, ipc, windows, launches, action, state, message, errorBox, nativeTheme,
+    trayIcon: () => trayIcon,
     tray(label: string) {
       const item = menu.find(item => item.label === label);
       expect(item?.click).toBeTypeOf("function");
@@ -217,6 +227,22 @@ async function createHost(recovery = false) {
 }
 
 describe("desktop normal window and shared update presentation", () => {
+  it.each(["linux", "win32", "darwin"] as const)("keeps full-color tray artwork in sync with the system theme on %s", async (platform) => {
+    const host = await createHost(false, platform, true);
+    expect(host.trayIcon()?.path).toBe(join(host.root, "resources", "icons", "tray-dark.png"));
+    expect(host.trayIcon()?.template).toBe(false);
+    host.nativeTheme.shouldUseDarkColors = false;
+    host.nativeTheme.emit("updated");
+    expect(host.trayIcon()?.path).toBe(join(host.root, "resources", "icons", "tray.png"));
+    expect(host.trayIcon()?.template).toBe(false);
+    host.nativeTheme.shouldUseDarkColors = true;
+    host.nativeTheme.emit("updated");
+    expect(host.trayIcon()?.path).toBe(join(host.root, "resources", "icons", "tray-dark.png"));
+    host.tray("Exit");
+    await vi.waitFor(() => expect(host.app.quit).toHaveBeenCalled());
+    expect(host.nativeTheme.listenerCount("updated")).toBe(0);
+  });
+
   it("logs setup without a popup, keeps the main window hidden until load, and queues tray intent until subscription", async () => {
     const host = await createHost();
     host.launches[0]!.options.onSetup?.("Creating the skill environment...");
