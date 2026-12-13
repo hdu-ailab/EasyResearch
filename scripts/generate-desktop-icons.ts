@@ -59,6 +59,27 @@ try {
     writeFileSync(join(output, size === 16 ? "tray-dark.png" : "tray-dark@2x.png"), await page.screenshot({ omitBackground: true }));
   }
 
+  // AppKit uses only alpha. Keep the approved silhouette, with a larger eye
+  // and a tapered belly cutout that remain legible at menu-bar size.
+  await page.evaluate(() => {
+    const dolphin = document.querySelector("svg")!;
+    const body = dolphin.querySelector("#body path")!.getAttribute("d");
+    const eye = dolphin.querySelector("circle")!;
+    dolphin.setAttribute("viewBox", "34 96 451 328");
+    dolphin.innerHTML = `
+      <mask id="detail">
+        <rect width="512" height="512" fill="white"/>
+        <circle cx="${eye.getAttribute("cx")}" cy="${eye.getAttribute("cy")}" r="17" fill="black"/>
+        <path d="M118 302 C156 227 272 229 364 270 C265 252 179 250 118 302Z" fill="black"/>
+      </mask>
+      <path d="${body}" fill="black" mask="url(#detail)"/>`;
+  });
+  for (const scale of [1, 2]) {
+    await page.setViewportSize({ width: 22 * scale, height: 16 * scale });
+    const file = scale === 1 ? "trayTemplate.png" : "trayTemplate@2x.png";
+    writeFileSync(join(output, file), await page.screenshot({ omitBackground: true }));
+  }
+
   const sizes = [16, 24, 32, 48, 64, 128, 256];
   const header = Buffer.alloc(6 + sizes.length * 16);
   header.writeUInt16LE(1, 2);

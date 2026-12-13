@@ -255,7 +255,12 @@ export function electronBuilderConfig(
     electronVersion: ELECTRON_VERSION,
     asar: true,
     files: ["main.cjs", "preload.cjs", "package.json"],
-    extraResources: [{ from: "sidecar", to: "sidecar" }, DESKTOP_ICON_RESOURCE],
+    extraResources: [
+      { from: "sidecar", to: "sidecar" },
+      targetName === "darwin-arm64"
+        ? { ...DESKTOP_ICON_RESOURCE, filter: ["icon.png", "trayTemplate.png", "trayTemplate@2x.png"] }
+        : DESKTOP_ICON_RESOURCE,
+    ],
     directories: { app: stageDir, output: outputDir },
     npmRebuild: false,
     buildDependenciesFromSource: false,

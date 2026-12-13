@@ -336,7 +336,17 @@ describe("electron-builder configuration", () => {
       const resources = config.extraResources as Array<{ from: string; to: string; filter?: string[] }>;
       const artwork = resources.find(resource => resource.to === "icons");
       expect(artwork).toBeDefined();
-      expect(artwork?.filter).toEqual(expect.arrayContaining(["icon.png", "tray.png", "tray@2x.png", "tray-dark.png", "tray-dark@2x.png"]));
+      if (target === "darwin-arm64") {
+        expect(artwork?.filter).toEqual(expect.arrayContaining(["icon.png", "trayTemplate.png", "trayTemplate@2x.png"]));
+        // PNG IHDR dimensions: retain the wide silhouette at both menu-bar scales.
+        for (const scale of [1, 2]) {
+          const png = readFileSync(join(artwork!.from, scale === 1 ? "trayTemplate.png" : "trayTemplate@2x.png"));
+          expect(png.readUInt32BE(16)).toBe(22 * scale);
+          expect(png.readUInt32BE(20)).toBe(16 * scale);
+        }
+      } else {
+        expect(artwork?.filter).toEqual(expect.arrayContaining(["icon.png", "tray.png", "tray@2x.png", "tray-dark.png", "tray-dark@2x.png"]));
+      }
       const icon = target === "windows-x64" ? config.win?.icon : target === "darwin-arm64" ? config.mac?.icon : config.linux?.icon;
       expect(icon).toBe(join(artwork!.from, target === "windows-x64" ? "icon.ico" : target === "darwin-arm64" ? "icon.icns" : "icon.png"));
     },

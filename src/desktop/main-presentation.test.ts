@@ -227,7 +227,17 @@ async function createHost(recovery = false, platform: NodeJS.Platform = "linux",
 }
 
 describe("desktop normal window and shared update presentation", () => {
-  it.each(["linux", "win32", "darwin"] as const)("keeps full-color tray artwork in sync with the system theme on %s", async (platform) => {
+  it("lets macOS tint the menu-bar template independently of application theme changes", async () => {
+    const host = await createHost(false, "darwin");
+    const icon = host.trayIcon();
+    expect(icon?.template).toBe(true);
+    expect(icon?.path).toBe(join(host.root, "resources", "icons", "trayTemplate.png"));
+    host.nativeTheme.shouldUseDarkColors = true;
+    host.nativeTheme.emit("updated");
+    expect(host.trayIcon()).toBe(icon);
+  });
+
+  it.each(["linux", "win32"] as const)("keeps full-color tray artwork in sync with the system theme on %s", async (platform) => {
     const host = await createHost(false, platform, true);
     expect(host.trayIcon()?.path).toBe(join(host.root, "resources", "icons", "tray-dark.png"));
     expect(host.trayIcon()?.template).toBe(false);

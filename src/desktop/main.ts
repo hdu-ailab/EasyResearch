@@ -437,9 +437,11 @@ async function createMainWindow(handle: DesktopSidecarHandle, hash: string): Pro
 }
 
 function trayImage() {
-  const file = nativeTheme.shouldUseDarkColors ? "tray-dark.png" : "tray.png";
+  const file = process.platform === "darwin" ? "trayTemplate.png"
+    : nativeTheme.shouldUseDarkColors ? "tray-dark.png" : "tray.png";
   const icon = nativeImage.createFromPath(join(process.resourcesPath, "icons", file));
   if (icon.isEmpty()) throw new Error("EasyResearch tray icon could not be decoded.");
+  if (process.platform === "darwin") icon.setTemplateImage(true);
   return icon;
 }
 
@@ -448,9 +450,9 @@ function updateTrayImage(): void {
 }
 
 function createTray(): void {
-  // Template tinting would flatten the approved belly and solid eye into the body.
   tray = new Tray(trayImage());
-  nativeTheme.on("updated", updateTrayImage);
+  // AppKit tints the template for the actual menu-bar background and selection.
+  if (process.platform !== "darwin") nativeTheme.on("updated", updateTrayImage);
   tray.setToolTip("EasyResearch");
   tray.setContextMenu(Menu.buildFromTemplate(createTrayMenuTemplate({
     open: restoreMainWindow,
