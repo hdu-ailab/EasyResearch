@@ -1,13 +1,16 @@
-name: Compare macOS menu bar icons
+name: Verify macOS menu bar
 on:
   push:
     branches: [verify/macos-tray-2fcce334]
 permissions:
   contents: read
 jobs:
-  comparison:
+  menu-bar:
     runs-on: macos-26
-    timeout-minutes: 10
+    timeout-minutes: 45
+    env:
+      PIP_RETRIES: "3"
+      PIP_DEFAULT_TIMEOUT: "30"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -15,25 +18,46 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: "1.4.0"
-      - name: Prepare Electron and official 1x status artwork
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Install locked dependencies
         run: |
           test "$(uname -m)" = arm64
           sw_vers
           bun install --frozen-lockfile
+      - name: Test tray selection and packaged resources
+        run: bun run test src/desktop/main-presentation.test.ts src/runtime/desktop-build.test.ts src/desktop/main-launch.test.ts src/desktop/main-smoke-security.test.ts
+      - name: Build macOS sidecar
+        run: bun scripts/build.ts --only darwin-arm64
+      - name: Verify native binary
+        env:
+          EASYRESEARCH_SMOKE_PYTHON: ${{ env.pythonLocation }}/bin/python
+        run: bun scripts/smoke-release.ts darwin-arm64
+      - name: Build macOS DMG
+        run: bun scripts/build-desktop.ts darwin-arm64
+      - name: Check actual DMG and render native status items
+        timeout-minutes: 5
+        run: |
+          mount="$RUNNER_TEMP/er-mounted"
+          mkdir -p "$mount" evidence
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" release/desktop/*.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          for icon in trayTemplate.png trayTemplate@2x.png; do
+            cmp "src/desktop/assets/$icon" "$mount/EasyResearch.app/Contents/Resources/icons/$icon"
+            cp "$mount/EasyResearch.app/Contents/Resources/icons/$icon" evidence/
+          done
           node node_modules/electron/install.js
-          mkdir evidence
-          curl -fsSL --retry 2 https://raw.githubusercontent.com/p0deje/Maccy/4f63376667ef8f104f3e211d615551b1983df0ef/Maccy/Assets.xcassets/StatusBarMenuImage.imageset/DarkMenuBar-16w.png -o Maccy.png
-          curl -fsSL --retry 2 https://raw.githubusercontent.com/rxhanson/Rectangle/99bfa5487867cea10961594d59a051359b0cc195/Rectangle/Assets.xcassets/StatusTemplate.imageset/RectangleStatusTemplate22.png -o Rectangle.png
-          shasum -a 256 -c <<'CHECK'
-          4585806b32d486764cb38fca99fabce1c1d0f783385aa5c2c9aa0c7d404ac3c3  Maccy.png
-          4406f40e18a7dfbe808709fb816d1d81e8faff87c5bdaed4d45d682d0cbe9839  Rectangle.png
-          CHECK
-      - name: Compare at the same position on the live menu bar
-        run: node_modules/.bin/electron .github/macos-tray.cjs
+          node_modules/.bin/electron .github/macos-tray.cjs
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: macOS-menu-bar-comparison
+          name: macOS-menu-bar-evidence
           path: evidence/
           retention-days: 7
-          if-no-files-found: error
+          if-no-files-found: warn
+      - name: Smoke installed macOS app
+        if: ${{ !cancelled() && hashFiles('release/desktop/*.dmg') != '' }}
+        env:
+          EASYRESEARCH_SMOKE_PYTHON: ${{ env.pythonLocation }}/bin/python
+        run: bun scripts/smoke-desktop.ts darwin-arm64
