@@ -75,7 +75,7 @@ try {
       <path d="${body}" fill="black" mask="url(#detail)"/>`;
   });
   for (const scale of [1, 2]) {
-    await page.setViewportSize({ width: 22 * scale, height: 16 * scale });
+    await page.setViewportSize({ width: 24 * scale, height: 18 * scale });
     const file = scale === 1 ? "trayTemplate.png" : "trayTemplate@2x.png";
     writeFileSync(join(output, file), await page.screenshot({ omitBackground: true }));
   }

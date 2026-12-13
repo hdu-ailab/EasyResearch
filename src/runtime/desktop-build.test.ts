@@ -341,8 +341,8 @@ describe("electron-builder configuration", () => {
         // PNG IHDR dimensions: retain the wide silhouette at both menu-bar scales.
         for (const scale of [1, 2]) {
           const png = readFileSync(join(artwork!.from, scale === 1 ? "trayTemplate.png" : "trayTemplate@2x.png"));
-          expect(png.readUInt32BE(16)).toBe(22 * scale);
-          expect(png.readUInt32BE(20)).toBe(16 * scale);
+          expect(png.readUInt32BE(16)).toBe(24 * scale);
+          expect(png.readUInt32BE(20)).toBe(18 * scale);
         }
       } else {
         expect(artwork?.filter).toEqual(expect.arrayContaining(["icon.png", "tray.png", "tray@2x.png", "tray-dark.png", "tray-dark@2x.png"]));
